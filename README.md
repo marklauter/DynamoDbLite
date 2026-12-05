@@ -50,7 +50,7 @@ A connection string is required; there is no default. See [Getting started](http
 - **Item CRUD** with `ConditionExpression`, `ProjectionExpression`, `UpdateExpression`, and `ReturnValues`
 - **Querying** with `KeyConditionExpression`, `FilterExpression`, sort-key ordering (string and numeric), pagination, and `Select.COUNT`
 - **Batch** operations: `BatchGetItem`, `BatchWriteItem` (single transaction)
-- **Paginators**: `client.Paginators` over all seven paged operations, single-use like the AWS SDK's own
+- **Paginators**: `client.Paginators` over all paged operations, single-use like the AWS SDK's own
 - **Transactions**: `TransactWriteItems` and `TransactGetItems` with all-or-nothing semantics, `ClientRequestToken` idempotency, and `ReturnValuesOnConditionCheckFailure`
 - **Secondary indexes**: GSI and LSI with sparse-index support, projection types `ALL`/`KEYS_ONLY`/`INCLUDE`, and `UpdateTable` GSI create/delete with backfill
 - **TTL**: `UpdateTimeToLive`, `DescribeTimeToLive`, read-time filtering, inline sweep throttled per table
@@ -58,7 +58,7 @@ A connection string is required; there is no default. See [Getting started](http
 - **Export & Import**: file-system-backed analog of S3, `DYNAMODB_JSON` format
 - **DynamoDbContext compatibility**: works with the AWS SDK high-level ORM (object persistence, `[DynamoDBVersion]` optimistic locking, GSI queries)
 - **Two storage modes**: in-memory for fast tests; file-based with optional WAL for persistence
-- **AWS SDK v4** (`AWSSDK.DynamoDBv2` 4.0+)
+- **AWS SDK v4** (`AWSSDK.DynamoDBv2`)
 
 For the operation-by-operation support matrix and limitations, see the [API Parity](https://github.com/marklauter/DynamoDbLite/wiki/API-Parity) wiki page.
 

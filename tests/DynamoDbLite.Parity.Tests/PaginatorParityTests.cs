@@ -9,7 +9,7 @@ namespace DynamoDbLite.Parity.Tests;
 // than against a written description of AWS.
 //
 // Not covered here: ListExports / ListImports are excluded from the parity suite by decision, and
-// ListContributorInsights is unsupported. Both live in the unit suite.
+// ListContributorInsights and ListBulkOperations are unsupported. All live in the unit suite.
 [Collection("DynamoDbFixtureCollection")]
 public sealed class PaginatorParityTests(DynamoDbFixture fixture)
 {
