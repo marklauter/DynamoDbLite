@@ -380,8 +380,8 @@ public sealed partial class DynamoDbClient
     private static Amazon.DynamoDBv2.Model.ProvisionedThroughput DeserializeProvisionedThroughput(JsonElement element) =>
         new()
         {
-            ReadCapacityUnits = element.GetProperty("ReadCapacityUnits").GetInt64(),
-            WriteCapacityUnits = element.GetProperty("WriteCapacityUnits").GetInt64()
+            ReadCapacityUnits = SqliteStore.CapacityUnits(element, "ReadCapacityUnits"),
+            WriteCapacityUnits = SqliteStore.CapacityUnits(element, "WriteCapacityUnits")
         };
 
     private static List<GlobalSecondaryIndex> DeserializeGlobalSecondaryIndexes(JsonElement array)

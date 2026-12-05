@@ -776,8 +776,9 @@ internal abstract class SqliteStore
             : null;
     }
 
-    // Tables created before CreateTable validated throughput may hold a null value.
-    private static long? CapacityUnits(JsonElement throughput, string name) =>
+    // A stored value may be null: on-demand imports keep the throughput as sent, and tables created
+    // before CreateTable validated throughput may hold one.
+    internal static long? CapacityUnits(JsonElement throughput, string name) =>
         throughput.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.Number
             ? value.GetInt64()
             : null;

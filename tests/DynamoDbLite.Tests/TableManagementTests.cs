@@ -495,6 +495,28 @@ public sealed class TableManagementTests
         Assert.Equal(0L, description.ProvisionedThroughput.WriteCapacityUnits);
     }
 
+    [Fact]
+    public async Task UpdateTableAsync_stored_write_capacity_alone_marks_table_provisioned()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new DynamoDbLiteOptions($"Data Source=Test_{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        using var store = new InMemorySqliteStore(options);
+        using var client = new DynamoDbClient(options);
+        await store.CreateTableAsync(
+            "Legacy",
+            [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
+            [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
+            new ProvisionedThroughput { WriteCapacityUnits = 5 },
+            null,
+            null,
+            ct);
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(CreateGsiUpdate("Legacy", new ProvisionedThroughput { ReadCapacityUnits = 5 }), ct));
+
+        Assert.Equal(IndexThroughputError, ex.Message);
+    }
+
     // ── UpdateTableAsync ───────────────────────────────────────────────
 
     private static readonly Dictionary<string, Action<UpdateTableRequest>> EmptyUpdateShapes = new()

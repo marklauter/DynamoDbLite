@@ -430,7 +430,7 @@ public sealed partial class DynamoDbClient
             throw Validation.Error("Update global secondary index action is null");
 
         // Only a provisioned table stores throughput, so stored throughput marks one.
-        if (description.ProvisionedThroughput.ReadCapacityUnits > 0)
+        if (description.ProvisionedThroughput is { ReadCapacityUnits: > 0 } or { WriteCapacityUnits: > 0 })
         {
             foreach (var update in request.GlobalSecondaryIndexUpdates ?? [])
                 ValidateThroughput(update.Create?.ProvisionedThroughput, IndexThroughputError);

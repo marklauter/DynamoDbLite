@@ -254,6 +254,34 @@ public abstract class ImportTestsBase
         Assert.Equal(7, throughput.WriteCapacityUnits);
     }
 
+    // On-demand tables ignore throughput, so CreateTable accepts one missing capacity value.
+    [Fact]
+    public async Task DescribeImport_on_demand_with_one_capacity_value_RoundTrips()
+    {
+        var importResponse = await client.ImportTableAsync(new ImportTableRequest
+        {
+            S3BucketSource = new S3BucketSource { S3Bucket = tempDir },
+            InputFormat = InputFormat.DYNAMODB_JSON,
+            TableCreationParameters = new TableCreationParameters
+            {
+                TableName = "OnDemandImportTable",
+                KeySchema = [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
+                AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
+                BillingMode = BillingMode.PAY_PER_REQUEST,
+                ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5 }
+            }
+        }, TestContext.Current.CancellationToken);
+
+        var describe = await client.DescribeImportAsync(new DescribeImportRequest
+        {
+            ImportArn = importResponse.ImportTableDescription.ImportArn
+        }, TestContext.Current.CancellationToken);
+
+        var throughput = describe.ImportTableDescription.TableCreationParameters.ProvisionedThroughput;
+        Assert.Equal(5, throughput.ReadCapacityUnits);
+        Assert.Null(throughput.WriteCapacityUnits);
+    }
+
     [Fact]
     public async Task DescribeImport_With_GsiNonKeyAttributes_RoundTrips()
     {
