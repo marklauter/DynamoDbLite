@@ -141,7 +141,7 @@ public sealed partial class DynamoDbClient
                 }
                 // A file that fails to read names the file and the compression, rather than
                 // surfacing as a bare JSON parse error or codec message.
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex)
                 {
                     var explained = ImportDataFile.ExplainFailure(filePath, compression, ex);
                     if (explained is null)

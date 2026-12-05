@@ -31,7 +31,8 @@ internal static class ImportDataFile
         Stream stream = compression switch
         {
             Gzip => new GZipStream(file, CompressionMode.Decompress),
-            Zstd => new DecompressionStream(file),
+            // ZstdSharp defaults leaveOpen to true; the reader owns the file through this stream.
+            Zstd => new DecompressionStream(file, leaveOpen: false),
             _ => file,
         };
         return new StreamReader(stream, bufferSize: ReaderBufferSize);
@@ -65,11 +66,21 @@ internal static class ImportDataFile
             $"Data file '{name}' ({compression}) contains a line that is not valid JSON{truncationHint}: {ex.Message}", ex);
     }
 
+    // Best effort: if the file cannot be reopened, the caller reports the original JSON failure.
     private static string? DetectCompression(string filePath)
     {
         Span<byte> header = stackalloc byte[4];
-        using var file = File.OpenRead(filePath);
-        var read = file.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+        int read;
+        try
+        {
+            using var file = File.OpenRead(filePath);
+            read = file.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
         header = header[..read];
         return header.StartsWith(GzipMagic) ? Gzip
             : header.StartsWith(ZstdMagic) ? Zstd

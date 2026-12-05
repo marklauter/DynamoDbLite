@@ -669,6 +669,32 @@ public abstract class ImportTestsBase
         Assert.Equal("ValidationException", ex.ErrorCode);
     }
 
+    // Review finding: ZstdSharp's DecompressionStream defaults to leaveOpen: true, so disposing
+    // the reader left the data file open after a ZSTD import.
+    [Theory]
+    [InlineData("GZIP")]
+    [InlineData("ZSTD")]
+    [InlineData("NONE")]
+    public async Task Import_Releases_Data_File_Handle(string compression)
+    {
+        var content = compression switch
+        {
+            "GZIP" => Gzip(TwoItemJsonLines),
+            "ZSTD" => Zstd(TwoItemJsonLines),
+            _ => TwoItemJsonLines,
+        };
+        var tableName = $"Handle{compression}ImportTable";
+        var source = await WriteDataFileAsync(Path.Combine(tempDir, tableName), "00000000.json.cmp", content);
+        var request = ImportFrom(source, tableName);
+        request.InputCompressionType = new InputCompressionType(compression);
+
+        await AssertImportedTwoItemsAsync(await ImportAndDescribeAsync(request), tableName);
+
+        var dataFile = Directory.GetFiles(source, "00000000.json.cmp", SearchOption.AllDirectories).Single();
+        using var exclusive = new FileStream(dataFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.True(exclusive.CanWrite);
+    }
+
     private async Task<bool> TableExistsAsync(string tableName)
     {
         var tables = await client.ListTablesAsync(new ListTablesRequest(), TestContext.Current.CancellationToken);

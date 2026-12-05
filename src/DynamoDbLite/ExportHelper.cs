@@ -103,8 +103,8 @@ internal static class ExportHelper
 
             // Every file in an export's data directory is read whatever its extension: real
             // DynamoDB exports name data files *.json.gz, and import does not filter objects by
-            // name. Hidden and system files (.DS_Store, Thumbs.db) are local-filesystem litter
-            // with no S3 counterpart, so they are skipped.
+            // name. Dot-files and files flagged hidden or system (.DS_Store; Thumbs.db on
+            // Windows) are local-filesystem litter with no S3 counterpart, so they are skipped.
             allFiles.AddRange(new DirectoryInfo(dataDir).EnumerateFiles()
                 .Where(static f => !f.Name.StartsWith('.')
                     && (f.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0)
