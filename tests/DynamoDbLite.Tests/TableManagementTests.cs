@@ -362,20 +362,52 @@ public sealed class TableManagementTests
 
     // ── UpdateTableAsync ───────────────────────────────────────────────
 
-    public static TheoryData<StoreType, string> EmptyUpdates()
+    private static readonly Dictionary<string, Action<UpdateTableRequest>> EmptyUpdateShapes = new()
+    {
+        ["none"] = static _ => { },
+        ["attribute definitions only"] = static r => r.AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
+        ["empty GSI updates"] = static r => r.GlobalSecondaryIndexUpdates = [],
+        ["empty replica updates"] = static r => r.ReplicaUpdates = [],
+        ["empty witness updates"] = static r => r.GlobalTableWitnessUpdates = [],
+        ["empty vector index updates"] = static r => r.VectorIndexUpdates = [],
+    };
+
+    // Each field AWS accepts as an update on its own, keyed by UpdateTableRequest property name.
+    private static readonly Dictionary<string, Action<UpdateTableRequest>> SingleFieldUpdateShapes = new()
+    {
+        [nameof(UpdateTableRequest.BillingMode)] = static r => r.BillingMode = BillingMode.PAY_PER_REQUEST,
+        [nameof(UpdateTableRequest.ProvisionedThroughput)] = static r => r.ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 1, WriteCapacityUnits = 1 },
+        [nameof(UpdateTableRequest.StreamSpecification)] = static r => r.StreamSpecification = new StreamSpecification { StreamEnabled = true, StreamViewType = StreamViewType.NEW_IMAGE },
+        [nameof(UpdateTableRequest.SSESpecification)] = static r => r.SSESpecification = new SSESpecification { Enabled = true },
+        [nameof(UpdateTableRequest.ReplicaUpdates)] = static r => r.ReplicaUpdates = [new ReplicationGroupUpdate { Create = new CreateReplicationGroupMemberAction { RegionName = "us-west-2" } }],
+        [nameof(UpdateTableRequest.GlobalTableWitnessUpdates)] = static r => r.GlobalTableWitnessUpdates = [new GlobalTableWitnessGroupUpdate { Create = new CreateGlobalTableWitnessGroupMemberAction { RegionName = "us-west-2" } }],
+        [nameof(UpdateTableRequest.GlobalSecondaryIndexUpdates)] = static r => r.GlobalSecondaryIndexUpdates = [new GlobalSecondaryIndexUpdate { Delete = new DeleteGlobalSecondaryIndexAction { IndexName = "Missing" } }],
+        [nameof(UpdateTableRequest.GlobalTableSettingsReplicationMode)] = static r => r.GlobalTableSettingsReplicationMode = GlobalTableSettingsReplicationMode.ENABLED,
+        [nameof(UpdateTableRequest.VectorIndexUpdates)] = static r => r.VectorIndexUpdates = [new VectorIndexUpdate { Delete = new DeleteVectorIndexAction { IndexName = "Missing" } }],
+        [nameof(UpdateTableRequest.TableClass)] = static r => r.TableClass = TableClass.STANDARD_INFREQUENT_ACCESS,
+        [nameof(UpdateTableRequest.DeletionProtectionEnabled)] = static r => r.DeletionProtectionEnabled = false,
+        [nameof(UpdateTableRequest.DisassociationProtectionEnabled)] = static r => r.DisassociationProtectionEnabled = false,
+        [nameof(UpdateTableRequest.OnDemandThroughput)] = static r => r.OnDemandThroughput = new OnDemandThroughput { MaxReadRequestUnits = 10 },
+        [nameof(UpdateTableRequest.WarmThroughput)] = static r => r.WarmThroughput = new WarmThroughput { ReadUnitsPerSecond = 13000 },
+    };
+
+    private static TheoryData<StoreType, string> PerStore(IEnumerable<string> shapes)
     {
         var data = new TheoryData<StoreType, string>();
         foreach (var st in new[] { StoreType.DdbLiteFile, StoreType.DdbLite })
         {
-            data.Add(st, "none");
-            data.Add(st, "attribute definitions only");
-            data.Add(st, "empty GSI updates");
-            data.Add(st, "empty replica updates");
-            data.Add(st, "empty witness updates");
+            foreach (var shape in shapes)
+                data.Add(st, shape);
         }
 
         return data;
     }
+
+    public static TheoryData<StoreType, string> EmptyUpdates() => PerStore(EmptyUpdateShapes.Keys);
+
+    // GSI updates have their own tests; that row only feeds the property guard.
+    public static TheoryData<StoreType, string> SingleFieldUpdates() =>
+        PerStore(SingleFieldUpdateShapes.Keys.Where(static k => k != nameof(UpdateTableRequest.GlobalSecondaryIndexUpdates)));
 
     [Theory]
     [MemberData(nameof(EmptyUpdates))]
@@ -384,21 +416,7 @@ public sealed class TableManagementTests
         var client = Client(st);
         _ = await CreateSimpleTableAsync(client, "Empty");
         var request = new UpdateTableRequest { TableName = "Empty" };
-        switch (shape)
-        {
-            case "attribute definitions only":
-                request.AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }];
-                break;
-            case "empty GSI updates":
-                request.GlobalSecondaryIndexUpdates = [];
-                break;
-            case "empty replica updates":
-                request.ReplicaUpdates = [];
-                break;
-            case "empty witness updates":
-                request.GlobalTableWitnessUpdates = [];
-                break;
-        }
+        EmptyUpdateShapes[shape](request);
 
         var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
             client.UpdateTableAsync(request, TestContext.Current.CancellationToken));
@@ -433,26 +451,6 @@ public sealed class TableManagementTests
             client.UpdateTableAsync(new UpdateTableRequest { TableName = "Missing" }, TestContext.Current.CancellationToken));
     }
 
-    public static TheoryData<StoreType, string> SingleFieldUpdates()
-    {
-        var data = new TheoryData<StoreType, string>();
-        foreach (var st in new[] { StoreType.DdbLiteFile, StoreType.DdbLite })
-        {
-            foreach (var field in new[]
-            {
-                "BillingMode", "ProvisionedThroughput", "StreamSpecification", "SSESpecification",
-                "ReplicaUpdates", "GlobalTableWitnessUpdates", "TableClass", "DeletionProtectionEnabled",
-                "OnDemandThroughput", "WarmThroughput",
-            })
-            {
-                data.Add(st, field);
-            }
-        }
-
-        return data;
-    }
-
-    // Each field AWS accepts as an update on its own; DynamoDbLite accepts them all, applied or not.
     [Theory]
     [MemberData(nameof(SingleFieldUpdates))]
     public async Task UpdateTableAsync_single_field_update_is_accepted(StoreType st, string field)
@@ -460,43 +458,30 @@ public sealed class TableManagementTests
         var client = Client(st);
         _ = await CreateSimpleTableAsync(client, "Single");
         var request = new UpdateTableRequest { TableName = "Single" };
-        switch (field)
-        {
-            case "BillingMode":
-                request.BillingMode = BillingMode.PAY_PER_REQUEST;
-                break;
-            case "ProvisionedThroughput":
-                request.ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 1, WriteCapacityUnits = 1 };
-                break;
-            case "StreamSpecification":
-                request.StreamSpecification = new StreamSpecification { StreamEnabled = true, StreamViewType = StreamViewType.NEW_IMAGE };
-                break;
-            case "SSESpecification":
-                request.SSESpecification = new SSESpecification { Enabled = true };
-                break;
-            case "ReplicaUpdates":
-                request.ReplicaUpdates = [new ReplicationGroupUpdate { Create = new CreateReplicationGroupMemberAction { RegionName = "us-west-2" } }];
-                break;
-            case "GlobalTableWitnessUpdates":
-                request.GlobalTableWitnessUpdates = [new GlobalTableWitnessGroupUpdate { Create = new CreateGlobalTableWitnessGroupMemberAction { RegionName = "us-west-2" } }];
-                break;
-            case "TableClass":
-                request.TableClass = TableClass.STANDARD_INFREQUENT_ACCESS;
-                break;
-            case "DeletionProtectionEnabled":
-                request.DeletionProtectionEnabled = false;
-                break;
-            case "OnDemandThroughput":
-                request.OnDemandThroughput = new OnDemandThroughput { MaxReadRequestUnits = 10 };
-                break;
-            case "WarmThroughput":
-                request.WarmThroughput = new WarmThroughput { ReadUnitsPerSecond = 13000 };
-                break;
-        }
+        SingleFieldUpdateShapes[field](request);
 
         var response = await client.UpdateTableAsync(request, TestContext.Current.CancellationToken);
 
         Assert.Equal("Single", response.TableDescription.TableName);
+    }
+
+    // Fails when an SDK upgrade adds an UpdateTableRequest field, so HasUpdate gets reviewed.
+    [Fact]
+    public void UpdateTableRequest_every_update_field_is_known()
+    {
+        string[] notUpdates =
+        [
+            nameof(UpdateTableRequest.TableName),
+            nameof(UpdateTableRequest.AttributeDefinitions),
+            nameof(UpdateTableRequest.MultiRegionConsistency),
+        ];
+        var declared = typeof(UpdateTableRequest)
+            .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly)
+            .Select(static p => p.Name)
+            .Except(notUpdates)
+            .Order();
+
+        Assert.Equal(SingleFieldUpdateShapes.Keys.Order(), declared);
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────

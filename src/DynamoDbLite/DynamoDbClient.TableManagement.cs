@@ -486,8 +486,11 @@ public sealed partial class DynamoDbClient
         || request.SSESpecification is not null
         || request.ReplicaUpdates is { Count: > 0 }
         || request.GlobalTableWitnessUpdates is { Count: > 0 }
+        || request.GlobalTableSettingsReplicationMode is not null
+        || request.VectorIndexUpdates is { Count: > 0 }
         || request.TableClass is not null
         || request.DeletionProtectionEnabled is not null
+        || request.DisassociationProtectionEnabled is not null
         || request.OnDemandThroughput is not null
         || request.WarmThroughput is not null;
 }
