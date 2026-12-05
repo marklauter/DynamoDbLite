@@ -43,7 +43,7 @@ public sealed class TableManagementParityTests(DynamoDbFixture fixture)
         Assert.Equal(5L, throughput.ReadCapacityUnits);
         Assert.Equal(7L, throughput.WriteCapacityUnits);
         Assert.Equal(0L, throughput.NumberOfDecreasesToday);
-        AssertNoThroughputChange(throughput);
+        AssertNoThroughputChange(backend, throughput);
     }
 
     [Theory]
@@ -60,15 +60,16 @@ public sealed class TableManagementParityTests(DynamoDbFixture fixture)
         Assert.Equal(0L, throughput.ReadCapacityUnits);
         Assert.Equal(0L, throughput.WriteCapacityUnits);
         Assert.Equal(0L, throughput.NumberOfDecreasesToday);
-        AssertNoThroughputChange(throughput);
+        AssertNoThroughputChange(backend, throughput);
     }
 
     // AWS omits LastIncrease/LastDecreaseDateTime until throughput changes;
-    // DynamoDB Local always reports the Unix epoch. Neither reports a change that never happened.
-    private static void AssertNoThroughputChange(ProvisionedThroughputDescription throughput)
+    // DynamoDB Local always reports the Unix epoch instead.
+    private static void AssertNoThroughputChange(ParityBackend backend, ProvisionedThroughputDescription throughput)
     {
-        Assert.True(throughput.LastIncreaseDateTime is null || throughput.LastIncreaseDateTime == DateTime.UnixEpoch);
-        Assert.True(throughput.LastDecreaseDateTime is null || throughput.LastDecreaseDateTime == DateTime.UnixEpoch);
+        DateTime? expected = backend is ParityBackend.DynamoDbLocal ? DateTime.UnixEpoch : null;
+        Assert.Equal(expected, throughput.LastIncreaseDateTime);
+        Assert.Equal(expected, throughput.LastDecreaseDateTime);
     }
 
     [Theory]
