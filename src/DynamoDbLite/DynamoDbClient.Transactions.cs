@@ -37,8 +37,7 @@ public sealed partial class DynamoDbClient
 
         var actions = request.TransactItems;
         var seenKeys = new HashSet<(string, string, string)>(actions.Count);
-        var keyInfoByTable = new Dictionary<string, KeySchemaInfo>();
-        var indexesByTable = new Dictionary<string, List<IndexDefinition>>();
+        var metadataByTable = new Dictionary<string, TableMetadata>();
         var resolvedActions = new List<ResolvedTransactWriteAction>(actions.Count);
 
         for (var i = 0; i < actions.Count; i++)
@@ -62,28 +61,18 @@ public sealed partial class DynamoDbClient
                 throw Validation.Error(
                     "One or more parameter values are not valid. An UpdateExpression is required for the Update action.");
 
-            if (!keyInfoByTable.TryGetValue(extracted.TableName, out var keyInfo))
+            if (!metadataByTable.TryGetValue(extracted.TableName, out var metadata))
             {
-                keyInfo = await store.GetKeySchemaAsync(extracted.TableName, cancellationToken)
+                metadata = store.GetBatchWriteMetadata(extracted.TableName)
                     ?? throw new ResourceNotFoundException(
                         $"Requested resource not found: Table: {extracted.TableName} not found");
-                keyInfoByTable[extracted.TableName] = keyInfo;
-                indexesByTable[extracted.TableName] = await store.GetIndexDefinitionsAsync(extracted.TableName, cancellationToken);
+                metadataByTable[extracted.TableName] = metadata;
             }
 
-            Dictionary<string, AttributeValue> keyDict;
-            if (extracted.ActionType is TransactActionType.Put)
-            {
-                keyDict = Validation.Required(extracted.Item, "item");
-                ItemValidator.ValidateItem(keyDict, keyInfo, indexesByTable[extracted.TableName], indexTypeMismatchCancels: true);
-            }
-            else
-            {
-                keyDict = Validation.Required(extracted.Key, "key");
-                ItemValidator.ValidateKey(keyDict, keyInfo);
-            }
-
-            var (pk, sk) = KeyHelper.ExtractKeys(keyDict, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+            var keyInfo = metadata.KeyInfo;
+            var (pk, sk) = extracted.ActionType is TransactActionType.Put
+                ? ItemValidator.ValidateItemExceptIndexKeyTypes(Validation.Required(extracted.Item, "item"), keyInfo, metadata.Indexes)
+                : ItemValidator.ValidateKey(Validation.Required(extracted.Key, "key"), keyInfo);
 
             if (!seenKeys.Add((extracted.TableName, pk, sk)))
                 throw Validation.Error(
@@ -124,7 +113,6 @@ public sealed partial class DynamoDbClient
         }
 
         var cancellationReasons = new CancellationReason[actions.Count];
-        var anyFailed = false;
 
         for (var i = 0; i < resolvedActions.Count; i++)
         {
@@ -150,7 +138,6 @@ public sealed partial class DynamoDbClient
             }
             else
             {
-                anyFailed = true;
                 cancellationReasons[i] = new CancellationReason
                 {
                     Code = "ConditionalCheckFailed",
@@ -163,11 +150,7 @@ public sealed partial class DynamoDbClient
             }
         }
 
-        if (anyFailed)
-            throw new TransactionCanceledException("Transaction cancelled, precondition failed.")
-            {
-                CancellationReasons = [.. cancellationReasons]
-            };
+        ThrowIfCancelled(cancellationReasons);
 
         var computedItems = new Dictionary<string, AttributeValue>?[actions.Count];
 
@@ -201,43 +184,28 @@ public sealed partial class DynamoDbClient
             }
         }
 
-        // DynamoDB cancels the transaction when a written item breaks an index key rule
-        // that only the written item shows.
+        // DynamoDB cancels the transaction, rather than rejecting the request, when a written item
+        // mistypes an index key.
         var validationReasons = new CancellationReason[actions.Count];
-        var anyInvalid = false;
         for (var i = 0; i < resolvedActions.Count; i++)
         {
             var ra = resolvedActions[i];
-            var violation = computedItems[i] is { } written
-                ? ItemValidator.FindInvalidIndexKey(written, ra.KeyInfo.AttributeDefinitions, indexesByTable[ra.TableName], ra.ActionType is TransactActionType.Update)
-                : null;
-
-            if (violation is { } v)
-            {
-                anyInvalid = true;
-                validationReasons[i] = new CancellationReason { Code = "ValidationError", Message = v.Message };
-            }
-            else
-            {
-                validationReasons[i] = new CancellationReason { Code = "None" };
-            }
+            validationReasons[i] = computedItems[i] is { } written
+                && ItemValidator.FindIndexKeyTypeMismatch(written, ra.KeyInfo.AttributeDefinitions, metadataByTable[ra.TableName].Indexes) is { } mismatch
+                ? new CancellationReason { Code = "ValidationError", Message = mismatch }
+                : new CancellationReason { Code = "None" };
         }
 
-        if (anyInvalid)
-            throw new TransactionCanceledException(
-                $"Transaction cancelled, please refer cancellation reasons for specific reasons [{string.Join(", ", validationReasons.Select(static r => r.Code))}]")
-            {
-                CancellationReasons = [.. validationReasons]
-            };
+        ThrowIfCancelled(validationReasons);
 
         for (var i = 0; i < resolvedActions.Count; i++)
         {
-            if (resolvedActions[i].ActionType is TransactActionType.Update)
-                ItemValidator.ValidateUpdatedItem(computedItems[i]!, resolvedActions[i].KeyInfo.AttributeDefinitions, []);
+            var ra = resolvedActions[i];
+            if (ra.ActionType is TransactActionType.Update)
+                ItemValidator.ValidateUpdatedItemExceptIndexKeyTypes(computedItems[i]!, metadataByTable[ra.TableName].Indexes);
         }
 
         var operations = new List<TransactWriteOperation>(resolvedActions.Count);
-        var ttlConfigByTable = new Dictionary<string, string?>();
 
         for (var i = 0; i < resolvedActions.Count; i++)
         {
@@ -252,12 +220,7 @@ public sealed partial class DynamoDbClient
             }
             else
             {
-                if (!ttlConfigByTable.TryGetValue(ra.TableName, out var ttlAttr))
-                {
-                    ttlAttr = await store.GetTtlAttributeNameAsync(ra.TableName, cancellationToken);
-                    ttlConfigByTable[ra.TableName] = ttlAttr;
-                }
-
+                var ttlAttr = metadataByTable[ra.TableName].TtlAttributeName;
                 var itemToWrite = computedItems[i]!;
                 double? ttlEpoch = ttlAttr is not null && TtlEpochParser.TryParse(itemToWrite, ttlAttr, out var epoch) ? epoch : null;
                 var itemJson = AttributeValueSerializer.Serialize(itemToWrite);
@@ -272,11 +235,11 @@ public sealed partial class DynamoDbClient
 
         foreach (var tableName in affectedTables)
         {
-            var indexes = indexesByTable[tableName];
-            if (indexes.Count > 0)
+            var metadata = metadataByTable[tableName];
+            if (metadata.Indexes.Count > 0)
             {
                 indexInfoByTable ??= [];
-                indexInfoByTable[tableName] = (indexes, keyInfoByTable[tableName].AttributeDefinitions);
+                indexInfoByTable[tableName] = (metadata.Indexes, metadata.KeyInfo.AttributeDefinitions);
             }
         }
 
@@ -335,8 +298,7 @@ public sealed partial class DynamoDbClient
             if (cleanedTables.Add(get.TableName))
                 await CleanupExpiredItemsSafeAsync(get.TableName, cancellationToken);
 
-            ItemValidator.ValidateKey(get.Key, keyInfo);
-            var (pk, sk) = KeyHelper.ExtractKeys(get.Key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+            var (pk, sk) = ItemValidator.ValidateKey(get.Key, keyInfo);
             var itemJson = await store.GetItemAsync(get.TableName, pk, sk, nowEpoch, cancellationToken);
 
             if (itemJson is not null)
@@ -358,6 +320,19 @@ public sealed partial class DynamoDbClient
         {
             Responses = responses,
             HttpStatusCode = HttpStatusCode.OK
+        };
+    }
+
+    // Throws when any action has a reason other than None, with DynamoDB's message.
+    private static void ThrowIfCancelled(CancellationReason[] reasons)
+    {
+        if (Array.TrueForAll(reasons, static r => r.Code == "None"))
+            return;
+
+        throw new TransactionCanceledException(
+            $"Transaction cancelled, please refer cancellation reasons for specific reasons [{string.Join(", ", reasons.Select(static r => r.Code))}]")
+        {
+            CancellationReasons = [.. reasons]
         };
     }
 

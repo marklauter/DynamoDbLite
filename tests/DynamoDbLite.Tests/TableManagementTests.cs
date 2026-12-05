@@ -250,14 +250,14 @@ public sealed class TableManagementTests
     public async Task ListTablesAsync_WithLimit_RespectsLimit(StoreType st)
     {
         var client = Client(st);
-        _ = await CreateSimpleTableAsync(client, "A");
-        _ = await CreateSimpleTableAsync(client, "B");
-        _ = await CreateSimpleTableAsync(client, "C");
+        _ = await CreateSimpleTableAsync(client, "AAA");
+        _ = await CreateSimpleTableAsync(client, "BBB");
+        _ = await CreateSimpleTableAsync(client, "CCC");
 
         var response = await client.ListTablesAsync(2, TestContext.Current.CancellationToken);
 
         Assert.Equal(2, response.TableNames.Count);
-        Assert.Equal(["A", "B"], response.TableNames);
+        Assert.Equal(["AAA", "BBB"], response.TableNames);
         Assert.NotNull(response.LastEvaluatedTableName);
     }
 
@@ -267,14 +267,14 @@ public sealed class TableManagementTests
     public async Task ListTablesAsync_Pagination_ReturnsNextPage(StoreType st)
     {
         var client = Client(st);
-        _ = await CreateSimpleTableAsync(client, "A");
-        _ = await CreateSimpleTableAsync(client, "B");
-        _ = await CreateSimpleTableAsync(client, "C");
+        _ = await CreateSimpleTableAsync(client, "AAA");
+        _ = await CreateSimpleTableAsync(client, "BBB");
+        _ = await CreateSimpleTableAsync(client, "CCC");
 
         var firstPage = await client.ListTablesAsync(2, TestContext.Current.CancellationToken);
         var secondPage = await client.ListTablesAsync(firstPage.LastEvaluatedTableName!, 2, TestContext.Current.CancellationToken);
 
-        Assert.Equal(["C"], secondPage.TableNames);
+        Assert.Equal(["CCC"], secondPage.TableNames);
         Assert.Null(secondPage.LastEvaluatedTableName);
     }
 

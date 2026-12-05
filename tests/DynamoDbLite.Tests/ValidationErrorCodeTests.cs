@@ -29,8 +29,8 @@ public sealed class ValidationErrorCodeTests
         return ex;
     }
 
-    private static Task AssertValidationAsync(Func<Task> action, string expectedMessage) =>
-        AssertValidationAsync(action).ContinueWith(t => Assert.Equal(expectedMessage, t.Result.Message), TaskScheduler.Default);
+    private static async Task AssertValidationAsync(Func<Task> action, string expectedMessage) =>
+        Assert.Equal(expectedMessage, (await AssertValidationAsync(action)).Message);
 
     private static string NotNull(string member) =>
         $"1 validation error detected: Value null at '{member}' failed to satisfy constraint: Member must not be null";
@@ -46,6 +46,12 @@ public sealed class ValidationErrorCodeTests
         await AssertValidationAsync(() => client.PutItemAsync(new PutItemRequest { Item = Key() }, Ct), NotNull("tableName"));
         await AssertValidationAsync(() => client.PutItemAsync(new PutItemRequest { TableName = TestTableName }, Ct), NotNull("item"));
         _ = await AssertValidationAsync(() => client.PutItemAsync(new PutItemRequest { TableName = " ", Item = Key() }, Ct));
+        foreach (var name in new[] { "ab", "a b", new string('t', 256) })
+        {
+            await AssertValidationAsync(
+                () => client.GetItemAsync(new GetItemRequest { TableName = name, Key = Key() }, Ct),
+                "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'");
+        }
     }
 
     [Theory]

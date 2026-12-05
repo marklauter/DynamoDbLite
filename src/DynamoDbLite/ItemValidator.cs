@@ -1,5 +1,5 @@
-using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using DynamoDbLite.Expressions;
 using DynamoDbLite.SqliteStores.Models;
 using System.Text;
 
@@ -8,38 +8,65 @@ namespace DynamoDbLite;
 // The item rules real DynamoDB enforces on every write, with its messages.
 internal static class ItemValidator
 {
-    internal const int MaxItemSizeBytes = 400 * 1024;
-
+    private const int MaxItemSizeBytes = 400 * 1024;
     private const int MaxSignificantDigits = 38;
     private const int MaxMagnitudeExponent = 126; // largest magnitude is 9.99...E+125
     private const int MinMagnitudeExponent = -129; // smallest magnitude is 1E-130
 
-    // A whole item: PutItem, a BatchWriteItem put, a TransactWriteItems put, an imported item.
-    // A transaction cancels on an index key type mismatch instead of rejecting the request.
-    internal static void ValidateItem(
+    // A whole item: PutItem, a BatchWriteItem put, an imported item. Returns its storage keys.
+    internal static (string Pk, string Sk) ValidateItem(
         Dictionary<string, AttributeValue> item,
         KeySchemaInfo keyInfo,
-        IReadOnlyList<IndexDefinition> indexes,
-        bool indexTypeMismatchCancels = false)
+        IReadOnlyList<IndexDefinition> indexes)
     {
-        ValidateAttributeValues(item);
-        ValidateTableKey(item, keyInfo);
-        if (FindInvalidIndexKey(item, keyInfo.AttributeDefinitions, indexes, updated: false) is { } violation
-            && !(indexTypeMismatchCancels && violation.IsTypeMismatch))
-            throw Validation.Error(violation.Message);
+        var keys = ValidateItemExceptIndexKeyTypes(item, keyInfo, indexes);
+        if (FindIndexKeyTypeMismatch(item, keyInfo.AttributeDefinitions, indexes) is { } mismatch)
+            throw Validation.Error(mismatch);
 
-        ValidateSize(item, "Item size has exceeded the maximum allowed size");
+        return keys;
     }
 
-    // The Key of a request that names one item: exactly the table's key attributes.
-    internal static void ValidateKey(Dictionary<string, AttributeValue> key, KeySchemaInfo keyInfo)
+    // A transaction cancels on an index key type mismatch instead of rejecting the request, so it
+    // checks that apart with FindIndexKeyTypeMismatch.
+    internal static (string Pk, string Sk) ValidateItemExceptIndexKeyTypes(
+        Dictionary<string, AttributeValue> item,
+        KeySchemaInfo keyInfo,
+        IReadOnlyList<IndexDefinition> indexes)
     {
-        ValidateAttributeValues(key);
-        if (key.Count != keyInfo.KeySchema.Count
-            || !keyInfo.KeySchema.TrueForAll(k => key.ContainsKey(k.AttributeName)))
+        var size = MeasureItem(item, out var reason);
+        if (reason is not null)
+            throw Validation.Error(reason);
+
+        ValidateTableKey(item, keyInfo);
+        if (FindEmptyIndexKey(item, indexes) is var (index, key, kind))
+            throw Validation.Error(
+                $"One or more parameter values are not valid. A value specified for a secondary index key is not supported. The AttributeValue for a key attribute cannot contain an empty {kind} value. IndexName: {index}, IndexKey: {key}");
+
+        if (size > MaxItemSizeBytes)
+            throw Validation.Error("Item size has exceeded the maximum allowed size");
+
+        return KeyHelper.ExtractKeys(item, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+    }
+
+    // The Key of a request that names one item: exactly the table's key attributes. Returns its
+    // storage keys.
+    internal static (string Pk, string Sk) ValidateKey(Dictionary<string, AttributeValue> key, KeySchemaInfo keyInfo)
+    {
+        _ = MeasureItem(key, out var reason);
+        if (reason is not null)
+            throw Validation.Error(reason);
+
+        if (key.Count != keyInfo.KeySchema.Count)
             throw Validation.Error("The provided key element does not match the schema");
 
+        foreach (var element in keyInfo.KeySchema)
+        {
+            if (!key.ContainsKey(element.AttributeName))
+                throw Validation.Error("The provided key element does not match the schema");
+        }
+
         ValidateTableKey(key, keyInfo);
+        return KeyHelper.ExtractKeys(key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
     }
 
     internal static void ValidateExpressionAttributeValues(Dictionary<string, AttributeValue>? values)
@@ -49,7 +76,9 @@ internal static class ItemValidator
 
         foreach (var (name, value) in values)
         {
-            if (ExplainInvalidValue(value) is { } reason)
+            string? reason = null;
+            _ = Measure(value, ref reason);
+            if (reason is not null)
                 throw Validation.Error($"ExpressionAttributeValues contains invalid value: {reason} for key {name}");
         }
     }
@@ -60,19 +89,28 @@ internal static class ItemValidator
         List<AttributeDefinition> attributeDefinitions,
         IReadOnlyList<IndexDefinition> indexes)
     {
-        if (FindInvalidIndexKey(item, attributeDefinitions, indexes, updated: true) is { } violation)
-            throw Validation.Error(violation.Message);
+        if (FindIndexKeyTypeMismatch(item, attributeDefinitions, indexes) is { } mismatch)
+            throw Validation.Error(mismatch);
 
-        ValidateSize(item, "Item size to update has exceeded the maximum allowed size");
+        ValidateUpdatedItemExceptIndexKeyTypes(item, indexes);
     }
 
-    internal readonly record struct IndexKeyViolation(string Message, bool IsTypeMismatch);
+    internal static void ValidateUpdatedItemExceptIndexKeyTypes(
+        Dictionary<string, AttributeValue> item,
+        IReadOnlyList<IndexDefinition> indexes)
+    {
+        if (FindEmptyIndexKey(item, indexes) is var (_, _, kind))
+            throw Validation.Error(
+                $"One or more parameter values are not valid. The update expression attempted to update a secondary index key to a value that is not supported. The AttributeValue for a key attribute cannot contain an empty {kind} value.");
 
-    internal static IndexKeyViolation? FindInvalidIndexKey(
+        if (MeasureItem(item, out _) > MaxItemSizeBytes)
+            throw Validation.Error("Item size to update has exceeded the maximum allowed size");
+    }
+
+    internal static string? FindIndexKeyTypeMismatch(
         Dictionary<string, AttributeValue> item,
         List<AttributeDefinition> attributeDefinitions,
-        IReadOnlyList<IndexDefinition> indexes,
-        bool updated)
+        IReadOnlyList<IndexDefinition> indexes)
     {
         foreach (var index in indexes)
         {
@@ -82,27 +120,29 @@ internal static class ItemValidator
                     continue;
 
                 var expected = ExpectedType(attributeDefinitions, key.AttributeName);
-                var actual = TypeName(value);
+                var actual = ExpressionHelper.GetAttributeType(value);
                 if (actual != expected)
-                    return new($"One or more parameter values were invalid: Type mismatch for Index Key {key.AttributeName} Expected: {expected} Actual: {actual} IndexName: {index.IndexName}", true);
-
-                if (EmptyKeyValueKind(value) is { } kind)
-                    return new(updated
-                        ? $"One or more parameter values are not valid. The update expression attempted to update a secondary index key to a value that is not supported. The AttributeValue for a key attribute cannot contain an empty {kind} value."
-                        : $"One or more parameter values are not valid. A value specified for a secondary index key is not supported. The AttributeValue for a key attribute cannot contain an empty {kind} value. IndexName: {index.IndexName}, IndexKey: {key.AttributeName}", false);
+                    return $"One or more parameter values were invalid: Type mismatch for Index Key {key.AttributeName} Expected: {expected} Actual: {actual} IndexName: {index.IndexName}";
             }
         }
 
         return null;
     }
 
-    private static void ValidateAttributeValues(Dictionary<string, AttributeValue> item)
+    private static (string Index, string Key, string Kind)? FindEmptyIndexKey(
+        Dictionary<string, AttributeValue> item,
+        IReadOnlyList<IndexDefinition> indexes)
     {
-        foreach (var value in item.Values)
+        foreach (var index in indexes)
         {
-            if (ExplainInvalidValue(value) is { } reason)
-                throw Validation.Error(reason);
+            foreach (var key in index.KeySchema)
+            {
+                if (item.TryGetValue(key.AttributeName, out var value) && EmptyKeyValueKind(value) is { } kind)
+                    return (index.IndexName, key.AttributeName, kind);
+            }
         }
+
+        return null;
     }
 
     private static void ValidateTableKey(Dictionary<string, AttributeValue> item, KeySchemaInfo keyInfo)
@@ -114,7 +154,7 @@ internal static class ItemValidator
                     $"One or more parameter values were invalid: Missing the key {key.AttributeName} in the item");
 
             var expected = ExpectedType(keyInfo.AttributeDefinitions, key.AttributeName);
-            var actual = TypeName(value);
+            var actual = ExpressionHelper.GetAttributeType(value);
             if (actual != expected)
                 throw Validation.Error(
                     $"One or more parameter values were invalid: Type mismatch for key {key.AttributeName} expected: {expected} actual: {actual}");
@@ -125,14 +165,16 @@ internal static class ItemValidator
         }
     }
 
-    private static void ValidateSize(Dictionary<string, AttributeValue> item, string message)
+    private static string ExpectedType(List<AttributeDefinition> attributeDefinitions, string attributeName)
     {
-        if (MapSize(item) > MaxItemSizeBytes)
-            throw Validation.Error(message);
-    }
+        foreach (var definition in attributeDefinitions)
+        {
+            if (definition.AttributeName == attributeName)
+                return definition.AttributeType.Value;
+        }
 
-    private static string ExpectedType(List<AttributeDefinition> attributeDefinitions, string attributeName) =>
-        attributeDefinitions.First(a => a.AttributeName == attributeName).AttributeType.Value;
+        throw new InvalidOperationException($"Attribute {attributeName} has no definition"); // defensive: CreateTable requires one
+    }
 
     private static string? EmptyKeyValueKind(AttributeValue value) =>
         value switch
@@ -142,69 +184,68 @@ internal static class ItemValidator
             _ => null,
         };
 
-    // The type the serializer stores the value as; an empty set is still its set type.
-    internal static string TypeName(AttributeValue value) =>
-        value switch
-        {
-            { S: not null } => "S",
-            { N: not null } => "N",
-            { B: not null } => "B",
-            { BOOL: not null } => "BOOL",
-            { NULL: true } => "NULL",
-            { SS.Count: > 0 } => "SS",
-            { NS.Count: > 0 } => "NS",
-            { BS.Count: > 0 } => "BS",
-            { L: not null } => "L",
-            { M: not null } => "M",
-            { SS: not null } => "SS",
-            { NS: not null } => "NS",
-            { BS: not null } => "BS",
-            _ => "NULL",
-        };
-
-    private static string? ExplainInvalidValue(AttributeValue value)
+    // One pass over the item: its size as documented for DynamoDB (attribute names and values,
+    // 3 bytes for each list or map and 1 byte for each of their elements), and the first value rule
+    // it breaks, if any.
+    private static long MeasureItem(Dictionary<string, AttributeValue> item, out string? reason)
     {
-        switch (TypeName(value))
+        reason = null;
+        long size = 0;
+        foreach (var (name, value) in item)
+            size += Encoding.UTF8.GetByteCount(name) + Measure(value, ref reason);
+        return size;
+    }
+
+    private static long Measure(AttributeValue value, ref string? reason)
+    {
+        long size = 0;
+        switch (ExpressionHelper.GetAttributeType(value))
         {
+            case "S":
+                return Encoding.UTF8.GetByteCount(value.S);
             case "N":
-                return ExplainInvalidNumber(value.N);
-            case "SS" when value.SS.Count == 0:
-                return "One or more parameter values were invalid: An string set  may not be empty";
-            case "NS" when value.NS.Count == 0:
-                return "One or more parameter values were invalid: An number set  may not be empty";
-            case "BS" when value.BS.Count == 0:
-                return "One or more parameter values were invalid: Binary sets should not be empty";
+                return MeasureNumber(value.N, ref reason);
+            case "B":
+                return value.B.Length;
+            case "SS":
+                if (value.SS.Count == 0)
+                    reason ??= "One or more parameter values were invalid: An string set  may not be empty";
+                foreach (var s in value.SS)
+                    size += Encoding.UTF8.GetByteCount(s);
+                return size;
             case "NS":
+                if (value.NS.Count == 0)
+                    reason ??= "One or more parameter values were invalid: An number set  may not be empty";
                 foreach (var n in value.NS)
-                {
-                    if (ExplainInvalidNumber(n) is { } reason)
-                        return reason;
-                }
-
-                return null;
+                    size += MeasureNumber(n, ref reason);
+                return size;
+            case "BS":
+                if (value.BS.Count == 0)
+                    reason ??= "One or more parameter values were invalid: Binary sets should not be empty";
+                foreach (var b in value.BS)
+                    size += b.Length;
+                return size;
             case "L":
+                size = 3;
                 foreach (var element in value.L)
-                {
-                    if (ExplainInvalidValue(element) is { } reason)
-                        return reason;
-                }
-
-                return null;
+                    size += 1 + Measure(element, ref reason);
+                return size;
             case "M":
-                foreach (var element in value.M.Values)
-                {
-                    if (ExplainInvalidValue(element) is { } reason)
-                        return reason;
-                }
-
-                return null;
+                size = 3;
+                foreach (var (name, element) in value.M)
+                    size += 1 + Encoding.UTF8.GetByteCount(name) + Measure(element, ref reason);
+                return size;
             default:
-                return null;
+                return 1;
         }
     }
 
-    internal static string? ExplainInvalidNumber(string number) =>
-        ParseNumber(number) switch
+    // DynamoDB stores a number as base-100 digits aligned on the decimal point, plus one byte,
+    // plus one more when negative.
+    private static long MeasureNumber(string number, ref string? reason)
+    {
+        var parsed = ParseNumber(number);
+        reason ??= parsed switch
         {
             null => "A value provided cannot be converted into a number",
             { IsZero: true } => null,
@@ -213,6 +254,14 @@ internal static class ItemValidator
             { MagnitudeExponent: < MinMagnitudeExponent } => "Number underflow. Attempting to store a number with magnitude smaller than supported range",
             _ => null,
         };
+
+        if (parsed is not { IsZero: false } n)
+            return 1;
+
+        var highest = n.MagnitudeExponent - 1;
+        var lowest = highest - n.SignificantDigits + 1;
+        return (highest >> 1) - (lowest >> 1) + 2 + (n.IsNegative ? 1 : 0);
+    }
 
     // SignificantDigits excludes leading and trailing zeros; the value lies in
     // [10^(MagnitudeExponent-1), 10^MagnitudeExponent).
@@ -289,43 +338,4 @@ internal static class ItemValidator
             ? new ParsedNumber(false, isNegative, lastNonZero - leadingZeros + 1, exponent + integerDigits - leadingZeros)
             : new ParsedNumber(true, false, 0, 0);
     }
-
-    // Item size as documented for DynamoDB: attribute names and values, with 3 bytes for each
-    // list or map and 1 byte for each of their elements.
-    private static long MapSize(Dictionary<string, AttributeValue> map)
-    {
-        long size = 0;
-        foreach (var (name, value) in map)
-            size += Encoding.UTF8.GetByteCount(name) + ValueSize(value);
-        return size;
-    }
-
-    private static long ValueSize(AttributeValue value) =>
-        TypeName(value) switch
-        {
-            "S" => Encoding.UTF8.GetByteCount(value.S),
-            "N" => NumberSize(value.N),
-            "B" => value.B.Length,
-            "SS" => value.SS.Sum(static s => (long)Encoding.UTF8.GetByteCount(s)),
-            "NS" => value.NS.Sum(NumberSize),
-            "BS" => value.BS.Sum(static b => b.Length),
-            "L" => 3 + value.L.Sum(static e => 1 + ValueSize(e)),
-            "M" => 3 + value.M.Sum(static e => 1 + Encoding.UTF8.GetByteCount(e.Key) + ValueSize(e.Value)),
-            _ => 1,
-        };
-
-    // DynamoDB stores a number as base-100 digits aligned on the decimal point, plus one byte,
-    // plus one more when negative.
-    private static long NumberSize(string number)
-    {
-        if (ParseNumber(number) is not { IsZero: false } parsed)
-            return 1;
-
-        var highest = parsed.MagnitudeExponent - 1;
-        var lowest = highest - parsed.SignificantDigits + 1;
-        var pairs = FloorHalf(highest) - FloorHalf(lowest) + 1;
-        return pairs + 1 + (parsed.IsNegative ? 1 : 0);
-    }
-
-    private static long FloorHalf(long value) => value >> 1;
 }

@@ -174,7 +174,7 @@ public sealed partial class DynamoDbClient
                             Item = ParseImportItem(line)
                         });
                     }
-                    catch (Exception ex) when (IsInvalidItem(ex))
+                    catch (Exception ex) when (Validation.IsError(ex))
                     {
                         errorCount++;
                         LogImportItemSkipped(ex, importArn, lineNumber, fileName);
@@ -239,8 +239,6 @@ public sealed partial class DynamoDbClient
             throw Validation.Error(ex.Message, ex);
         }
     }
-
-    private static bool IsInvalidItem(Exception ex) => Validation.IsError(ex);
 
     // Real DynamoDB rejects a value outside the InputCompressionType enum at request validation,
     // before any import record exists. Unset means NONE.

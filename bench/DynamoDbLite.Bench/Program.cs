@@ -16,11 +16,11 @@ var ac500 = new KeyValuePair<string, string>("wal_autocheckpoint", "500");
 // pre-generate everything outside the timed loops
 var warmReqs = new PutItemRequest[Warmup];
 for (var w = 0; w < Warmup; w++)
-    warmReqs[w] = new PutItemRequest { TableName = "T", Item = Item(MakeSk("wm", w)) };
+    warmReqs[w] = new PutItemRequest { TableName = "BenchTable", Item = Item(MakeSk("wm", w)) };
 
 var singleReqs = new PutItemRequest[N];
 for (var i = 0; i < N; i++)
-    singleReqs[i] = new PutItemRequest { TableName = "T", Item = Item(MakeSk("sk", i)) };
+    singleReqs[i] = new PutItemRequest { TableName = "BenchTable", Item = Item(MakeSk("sk", i)) };
 
 var batch25 = BuildBatches(25);
 var batch500 = BuildBatches(500);
@@ -33,7 +33,7 @@ List<BatchWriteItemRequest> BuildBatches(int size)
         var writes = new List<WriteRequest>(size);
         for (var j = 0; j < size && i < N; j++, i++)
             writes.Add(new WriteRequest { PutRequest = new PutRequest { Item = singleReqs[i].Item } });
-        list.Add(new BatchWriteItemRequest { RequestItems = new Dictionary<string, List<WriteRequest>> { ["T"] = writes } });
+        list.Add(new BatchWriteItemRequest { RequestItems = new Dictionary<string, List<WriteRequest>> { ["BenchTable"] = writes } });
     }
 
     return list;
@@ -172,7 +172,7 @@ static DynamoDbLiteOptions FileOptions(bool wal, KeyValuePair<string, string>[] 
 static Task CreateTableAsync(DynamoDbClient client) =>
     client.CreateTableAsync(new CreateTableRequest
     {
-        TableName = "T",
+        TableName = "BenchTable",
         KeySchema =
         [
             new KeySchemaElement { AttributeName = "hk", KeyType = KeyType.HASH },

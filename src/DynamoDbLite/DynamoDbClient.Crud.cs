@@ -42,8 +42,7 @@ public sealed partial class DynamoDbClient
             ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
 
         var indexes = await store.GetIndexDefinitionsAsync(request.TableName, cancellationToken);
-        ItemValidator.ValidateItem(request.Item, keyInfo, indexes);
-        var (pk, sk) = KeyHelper.ExtractKeys(request.Item, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+        var (pk, sk) = ItemValidator.ValidateItem(request.Item, keyInfo, indexes);
         var itemJson = AttributeValueSerializer.Serialize(request.Item);
 
         // Condition expression check
@@ -114,8 +113,7 @@ public sealed partial class DynamoDbClient
             projectionPaths = Expressions.ProjectionExpressionParser.Parse(
                 request.ProjectionExpression, request.ExpressionAttributeNames);
 
-        ItemValidator.ValidateKey(request.Key, keyInfo);
-        var (pk, sk) = KeyHelper.ExtractKeys(request.Key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+        var (pk, sk) = ItemValidator.ValidateKey(request.Key, keyInfo);
         var itemJson = await store.GetItemAsync(request.TableName, pk, sk, nowEpoch, cancellationToken);
 
         await CleanupExpiredItemsSafeAsync(request.TableName, cancellationToken);
@@ -167,8 +165,7 @@ public sealed partial class DynamoDbClient
         var keyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
             ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
 
-        ItemValidator.ValidateKey(request.Key, keyInfo);
-        var (pk, sk) = KeyHelper.ExtractKeys(request.Key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+        var (pk, sk) = ItemValidator.ValidateKey(request.Key, keyInfo);
 
         // Condition expression check
         if (!string.IsNullOrEmpty(request.ConditionExpression))
@@ -215,8 +212,7 @@ public sealed partial class DynamoDbClient
         var keyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
             ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
 
-        ItemValidator.ValidateKey(request.Key, keyInfo);
-        var (pk, sk) = KeyHelper.ExtractKeys(request.Key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+        var (pk, sk) = ItemValidator.ValidateKey(request.Key, keyInfo);
         var existingJson = await store.GetItemAsync(request.TableName, pk, sk, nowEpoch, cancellationToken);
         var existingItem = existingJson is not null
             ? AttributeValueSerializer.Deserialize(existingJson)

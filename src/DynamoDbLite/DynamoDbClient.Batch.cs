@@ -59,8 +59,7 @@ public sealed partial class DynamoDbClient
 
             foreach (var key in keysAndAttributes.Keys)
             {
-                ItemValidator.ValidateKey(key, keyInfo);
-                var (pk, sk) = KeyHelper.ExtractKeys(key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+                var (pk, sk) = ItemValidator.ValidateKey(key, keyInfo);
                 allKeys.Add((tableName, pk, sk));
             }
         }
@@ -133,8 +132,7 @@ public sealed partial class DynamoDbClient
             {
                 if (writeRequest.PutRequest is not null)
                 {
-                    ItemValidator.ValidateItem(Validation.Required(writeRequest.PutRequest.Item, "item"), keyInfo, metadata.Indexes);
-                    var (pk, sk) = KeyHelper.ExtractKeys(writeRequest.PutRequest.Item, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+                    var (pk, sk) = ItemValidator.ValidateItem(Validation.Required(writeRequest.PutRequest.Item, "item"), keyInfo, metadata.Indexes);
 
                     if (!seenKeys.Add((tableName, pk, sk)))
                         throw Validation.Error("Provided list of item keys contains duplicates");
@@ -146,8 +144,7 @@ public sealed partial class DynamoDbClient
                 }
                 else if (writeRequest.DeleteRequest is not null)
                 {
-                    ItemValidator.ValidateKey(Validation.Required(writeRequest.DeleteRequest.Key, "key"), keyInfo);
-                    var (pk, sk) = KeyHelper.ExtractKeys(writeRequest.DeleteRequest.Key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+                    var (pk, sk) = ItemValidator.ValidateKey(Validation.Required(writeRequest.DeleteRequest.Key, "key"), keyInfo);
 
                     if (!seenKeys.Add((tableName, pk, sk)))
                         throw Validation.Error("Provided list of item keys contains duplicates");

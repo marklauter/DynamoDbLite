@@ -123,20 +123,25 @@ internal static class ExpressionHelper
         }
     }
 
+    // The type AttributeValueSerializer stores the value as, in its precedence; an empty set is
+    // still its set type.
     internal static string GetAttributeType(AttributeValue value) =>
         value switch
         {
             { S: not null } => "S",
             { N: not null } => "N",
             { B: not null } => "B",
+            { BOOL: not null } => "BOOL",
+            { NULL: true } => "NULL",
+            { SS.Count: > 0 } => "SS",
+            { NS.Count: > 0 } => "NS",
+            { BS.Count: > 0 } => "BS",
+            { L: not null } => "L",
+            { M: not null } => "M",
             { SS: not null } => "SS",
             { NS: not null } => "NS",
             { BS: not null } => "BS",
-            { L: not null } => "L",
-            { M: not null } => "M",
-            { BOOL: not null } => "BOOL",
-            { NULL: true } => "NULL",
-            _ => "UNKNOWN"
+            _ => "NULL",
         };
 
     internal static void RemoveAtPath(
