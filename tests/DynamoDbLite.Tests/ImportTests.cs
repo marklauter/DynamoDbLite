@@ -591,6 +591,84 @@ public abstract class ImportTestsBase
         Assert.False(await TableExistsAsync("UnknownCompressionImportTable"));
     }
 
+    // Review finding: dropping the *.json filter made OS litter in the data directory
+    // (.DS_Store, Thumbs.db) parse as data and fail an import that used to complete.
+    [Fact]
+    public async Task Import_Ignores_Hidden_Files_In_Data_Directory()
+    {
+        var source = await WriteDataFileAsync(Path.Combine(tempDir, "litter"), "00000000.json", TwoItemJsonLines);
+        var dataDir = Directory.GetDirectories(Path.Combine(source, "AWSDynamoDB")).Single();
+        await File.WriteAllBytesAsync(
+            Path.Combine(dataDir, "data", ".DS_Store"), [0x00, 0x00, 0x00, 0x01, 0x42, 0x75, 0x64, 0x31],
+            TestContext.Current.CancellationToken);
+
+        await AssertImportedTwoItemsAsync(
+            await ImportAndDescribeAsync(ImportFrom(source, "LitterImportTable")), "LitterImportTable");
+    }
+
+    // Review finding: a compressed file cut off mid-stream must still fail naming the file and
+    // the compression, not with a bare codec message. ZstdSharp detects the cut; GZipStream ends
+    // quietly, so a cut-off GZIP file is reported as an incomplete final line.
+    [Theory]
+    [InlineData("GZIP")]
+    [InlineData("ZSTD")]
+    public async Task Import_Truncated_Compressed_File_Fails_Naming_Decompression(string compression)
+    {
+        // Enough incompressible-ish lines that the truncation lands inside compressed data.
+        var lines = Enumerable.Range(0, 2000)
+            .Select(i => "{\"Item\":{\"PK\":{\"S\":\"pk" + i + "-" + Guid.NewGuid().ToString("N") + "\"}}}")
+            .ToArray();
+        var plain = PlainJsonLines(lines);
+        var compressed = compression == "GZIP" ? Gzip(plain) : Zstd(plain);
+        var truncated = compressed[..(compressed.Length / 2)];
+        var tableName = $"Truncated{compression}ImportTable";
+        var source = await WriteDataFileAsync(Path.Combine(tempDir, tableName), "00000000.json.cmp", truncated);
+        var request = ImportFrom(source, tableName);
+        request.InputCompressionType = new InputCompressionType(compression);
+
+        var description = await ImportAndDescribeAsync(request);
+
+        Assert.Equal(ImportStatus.FAILED, description.ImportStatus);
+        var expected = compression == "ZSTD"
+            ? "Data file '00000000.json.cmp' could not be decompressed as ZSTD"
+            : "Data file '00000000.json.cmp' (GZIP) contains a line that is not valid JSON; a truncated compressed file also ends this way";
+        Assert.Contains(expected, description.FailureMessage, StringComparison.Ordinal);
+    }
+
+    // Review finding: a compressed file imported with InputCompressionType unset or NONE failed
+    // with a JSON parse error ("'0x1F' is an invalid start of a value") that named neither the
+    // file nor the compression it was missing.
+    [Theory]
+    [InlineData("GZIP")]
+    [InlineData("ZSTD")]
+    public async Task Import_Compressed_File_Declared_None_Fails_Naming_Compression(string actual)
+    {
+        var content = actual == "GZIP" ? Gzip(TwoItemJsonLines) : Zstd(TwoItemJsonLines);
+        var tableName = $"Undeclared{actual}ImportTable";
+        var source = await WriteDataFileAsync(Path.Combine(tempDir, tableName), "00000000.json.cmp", content);
+
+        var description = await ImportAndDescribeAsync(ImportFrom(source, tableName));
+
+        Assert.Equal(ImportStatus.FAILED, description.ImportStatus);
+        Assert.Equal("NONE", description.InputCompressionType);
+        Assert.Contains("00000000.json.cmp", description.FailureMessage, StringComparison.Ordinal);
+        Assert.Contains($"{actual}-compressed", description.FailureMessage, StringComparison.Ordinal);
+    }
+
+    // Review finding: request validation must precede the table-existence check, as in real
+    // DynamoDB; an invalid enum value for an existing table threw ResourceInUseException.
+    [Fact]
+    public async Task Import_Unknown_Compression_For_Existing_Table_Throws_ValidationException()
+    {
+        var request = ImportFrom(tempDir, SourceTable);
+        request.InputCompressionType = new InputCompressionType("BZIP2");
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+    }
+
     private async Task<bool> TableExistsAsync(string tableName)
     {
         var tables = await client.ListTablesAsync(new ListTablesRequest(), TestContext.Current.CancellationToken);

@@ -23,6 +23,7 @@ public sealed partial class DynamoDbClient
         ArgumentException.ThrowIfNullOrWhiteSpace(request.TableCreationParameters.TableName);
 
         var tableName = request.TableCreationParameters.TableName;
+        var compression = ValidateInputCompressionType(request.InputCompressionType);
 
         if (await store.TableExistsAsync(tableName, cancellationToken))
             throw new ResourceInUseException($"Table already exists: {tableName}");
@@ -35,7 +36,6 @@ public sealed partial class DynamoDbClient
             ?? throw new AmazonDynamoDBException("S3BucketSource.S3Bucket is required");
         var s3KeyPrefix = request.S3BucketSource.S3KeyPrefix ?? string.Empty;
         var format = "DYNAMODB_JSON";
-        var compression = ValidateInputCompressionType(request.InputCompressionType);
         var importArn = ExportHelper.GenerateImportArn(tableName);
         var startTime = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
 
@@ -139,11 +139,14 @@ public sealed partial class DynamoDbClient
                         importedCount++;
                     }
                 }
-                // A file that does not decompress as declared names the file and the compression,
-                // rather than surfacing as a JSON parse error or a bare codec message.
-                catch (Exception ex) when (compression != ImportDataFile.None && ImportDataFile.IsDecompressionFailure(ex))
+                // A file that fails to read names the file and the compression, rather than
+                // surfacing as a bare JSON parse error or codec message.
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    throw ImportDataFile.DecompressionFailed(filePath, compression, ex);
+                    var explained = ImportDataFile.ExplainFailure(filePath, compression, ex);
+                    if (explained is null)
+                        throw;
+                    throw explained;
                 }
             }
 

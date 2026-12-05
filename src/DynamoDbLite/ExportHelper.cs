@@ -101,9 +101,14 @@ internal static class ExportHelper
             if (!Directory.Exists(dataDir))
                 continue;
 
-            // Real DynamoDB imports every object under the source prefix regardless of name, and its
-            // own exports name data files *.json.gz, so the extension does not filter here.
-            allFiles.AddRange(Directory.GetFiles(dataDir));
+            // Every file in an export's data directory is read whatever its extension: real
+            // DynamoDB exports name data files *.json.gz, and import does not filter objects by
+            // name. Hidden and system files (.DS_Store, Thumbs.db) are local-filesystem litter
+            // with no S3 counterpart, so they are skipped.
+            allFiles.AddRange(new DirectoryInfo(dataDir).EnumerateFiles()
+                .Where(static f => !f.Name.StartsWith('.')
+                    && (f.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0)
+                .Select(static f => f.FullName));
         }
 
         allFiles.Sort(StringComparer.Ordinal);
