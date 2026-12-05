@@ -180,4 +180,146 @@ public sealed class NumberKeyCanonicalTests
 
         Assert.Equal(2, response.Count);
     }
+
+    private async Task<Dictionary<string, AttributeValue>> GetSkAsync(DynamoDbClient client, CancellationToken ct) =>
+        (await client.GetItemAsync(new GetItemRequest
+        {
+            TableName = TestTableName,
+            Key = new Dictionary<string, AttributeValue>
+            {
+                ["PK"] = new() { S = "p" },
+                ["SK"] = new() { N = "1" }
+            }
+        }, ct)).Item;
+
+    [Theory]
+    [InlineData(StoreType.DdbLite)]
+    [InlineData(StoreType.DdbLiteFile)]
+    public async Task PutItemAsync_NumberKey_StoresCanonicalFormAndKeepsOtherNumbers(StoreType st)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = Client(st);
+        _ = await client.PutItemAsync(new PutItemRequest
+        {
+            TableName = TestTableName,
+            Item = new Dictionary<string, AttributeValue>
+            {
+                ["PK"] = new() { S = "p" },
+                ["SK"] = new() { N = "1.0" },
+                ["n"] = new() { N = "01.50" }
+            }
+        }, ct);
+
+        var item = await GetSkAsync(client, ct);
+
+        Assert.Equal("1", item["SK"].N);
+        Assert.Equal("01.50", item["n"].N);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLite)]
+    [InlineData(StoreType.DdbLiteFile)]
+    public async Task BatchWriteItemAsync_NumberKey_StoresCanonicalForm(StoreType st)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = Client(st);
+        _ = await client.BatchWriteItemAsync(new BatchWriteItemRequest
+        {
+            RequestItems = new Dictionary<string, List<WriteRequest>>
+            {
+                [TestTableName] =
+                [
+                    new WriteRequest(new PutRequest(new Dictionary<string, AttributeValue>
+                    {
+                        ["PK"] = new() { S = "p" },
+                        ["SK"] = new() { N = "1.0" }
+                    }))
+                ]
+            }
+        }, ct);
+
+        Assert.Equal("1", (await GetSkAsync(client, ct))["SK"].N);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLite)]
+    [InlineData(StoreType.DdbLiteFile)]
+    public async Task TransactWriteItemsAsync_NumberKey_StoresCanonicalForm(StoreType st)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = Client(st);
+        _ = await client.TransactWriteItemsAsync(new TransactWriteItemsRequest
+        {
+            TransactItems =
+            [
+                new TransactWriteItem
+                {
+                    Put = new Put
+                    {
+                        TableName = TestTableName,
+                        Item = new Dictionary<string, AttributeValue>
+                        {
+                            ["PK"] = new() { S = "p" },
+                            ["SK"] = new() { N = "1.0" }
+                        }
+                    }
+                }
+            ]
+        }, ct);
+
+        Assert.Equal("1", (await GetSkAsync(client, ct))["SK"].N);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLite)]
+    [InlineData(StoreType.DdbLiteFile)]
+    public async Task UpdateItemAsync_NewItemWithNumberKey_ReturnsCanonicalForm(StoreType st)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = Client(st);
+
+        var response = await client.UpdateItemAsync(new UpdateItemRequest
+        {
+            TableName = TestTableName,
+            Key = new Dictionary<string, AttributeValue>
+            {
+                ["PK"] = new() { S = "p" },
+                ["SK"] = new() { N = "1.000" }
+            },
+            UpdateExpression = "SET x = :x",
+            ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":x"] = new() { S = "y" } },
+            ReturnValues = ReturnValue.ALL_NEW
+        }, ct);
+
+        Assert.Equal("1", response.Attributes["SK"].N);
+        Assert.Equal("1", (await GetSkAsync(client, ct))["SK"].N);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLite)]
+    [InlineData(StoreType.DdbLiteFile)]
+    public async Task UpdateItemAsync_SetIndexKeyNumber_StoresCanonicalForm(StoreType st)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = Client(st);
+
+        var response = await client.UpdateItemAsync(new UpdateItemRequest
+        {
+            TableName = SecondTableName,
+            Key = new Dictionary<string, AttributeValue> { ["PK"] = new() { N = "1" } },
+            UpdateExpression = "SET G = :g",
+            ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":g"] = new() { N = "5.00" } },
+            ReturnValues = ReturnValue.UPDATED_NEW
+        }, ct);
+
+        Assert.Equal("5", response.Attributes["G"].N);
+        var query = await client.QueryAsync(new QueryRequest
+        {
+            TableName = SecondTableName,
+            IndexName = "gsi",
+            KeyConditionExpression = "G = :g",
+            ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":g"] = new() { N = "5" } }
+        }, ct);
+        Assert.Equal("5", Assert.Single(query.Items)["G"].N);
+    }
 }

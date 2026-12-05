@@ -118,6 +118,33 @@ internal static class KeyHelper
             : string.Concat(sign, digitText.AsSpan(0, (int)point), ".", digitText.AsSpan((int)point));
     }
 
+    // The item with its N-typed key attributes, table and index, in canonical form, as DynamoDB stores
+    // them. Returns the item itself when none changes; never modifies it.
+    internal static Dictionary<string, AttributeValue> WithCanonicalKeyNumbers(
+        Dictionary<string, AttributeValue> item,
+        List<AttributeDefinition> attributeDefinitions)
+    {
+        var result = item;
+        foreach (var definition in attributeDefinitions)
+        {
+            if (definition.AttributeType != ScalarAttributeType.N
+                || !item.TryGetValue(definition.AttributeName, out var value)
+                || value.N is null)
+                continue;
+
+            var canonical = CanonicalNumber(value.N);
+            if (canonical == value.N)
+                continue;
+
+            if (ReferenceEquals(result, item))
+                result = new Dictionary<string, AttributeValue>(item);
+
+            result[definition.AttributeName] = new AttributeValue { N = canonical };
+        }
+
+        return result;
+    }
+
     internal static AttributeValue BuildKeyAttributeValue(string value, ScalarAttributeType type) =>
         type.Value switch
         {

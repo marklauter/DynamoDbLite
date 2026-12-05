@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using DynamoDbLite.Expressions;
 using DynamoDbLite.SqliteStores;
 using DynamoDbLite.SqliteStores.Models;
 using System.Diagnostics.CodeAnalysis;
@@ -42,7 +43,8 @@ public sealed partial class DynamoDbClient
 
         var indexes = await store.GetIndexDefinitionsAsync(request.TableName, cancellationToken);
         var (pk, sk) = ItemValidator.ValidateItem(request.Item, keyInfo, indexes);
-        var itemJson = AttributeValueSerializer.Serialize(request.Item);
+        var item = KeyHelper.WithCanonicalKeyNumbers(request.Item, keyInfo.AttributeDefinitions);
+        var itemJson = AttributeValueSerializer.Serialize(item);
 
         // Condition expression check
         if (!string.IsNullOrEmpty(request.ConditionExpression))
@@ -63,12 +65,12 @@ public sealed partial class DynamoDbClient
         var skNum = ComputeSkNum(sk, keyInfo);
 
         var ttlAttr = await store.GetTtlAttributeNameAsync(request.TableName, cancellationToken);
-        double? ttlEpoch = ttlAttr is not null && TtlEpochParser.TryParse(request.Item, ttlAttr, out var epoch) ? epoch : null;
+        double? ttlEpoch = ttlAttr is not null && TtlEpochParser.TryParse(item, ttlAttr, out var epoch) ? epoch : null;
 
         var oldJson = indexes.Count > 0
             ? await store.PutItemWithIndexesAsync(
                 request.TableName, pk, sk, itemJson, skNum, ttlEpoch, nowEpoch,
-                indexes, keyInfo.AttributeDefinitions, request.Item, cancellationToken)
+                indexes, keyInfo.AttributeDefinitions, item, cancellationToken)
             : await store.PutItemAsync(request.TableName, pk, sk, itemJson, skNum, ttlEpoch, nowEpoch, cancellationToken);
 
         var response = new PutItemResponse { HttpStatusCode = System.Net.HttpStatusCode.OK };
@@ -216,7 +218,7 @@ public sealed partial class DynamoDbClient
         var existingJson = await store.GetItemAsync(request.TableName, pk, sk, nowEpoch, cancellationToken);
         var existingItem = existingJson is not null
             ? AttributeValueSerializer.Deserialize(existingJson)
-            : new Dictionary<string, AttributeValue>(request.Key);
+            : new Dictionary<string, AttributeValue>(KeyHelper.WithCanonicalKeyNumbers(request.Key, keyInfo.AttributeDefinitions));
 
         // Condition expression check
         if (!string.IsNullOrEmpty(request.ConditionExpression))
@@ -244,6 +246,7 @@ public sealed partial class DynamoDbClient
             var updateAst = Expressions.UpdateExpressionParser.Parse(request.UpdateExpression);
             var (newItem, modifiedKeys) = Expressions.UpdateExpressionEvaluator.Apply(
                 updateAst, existingItem, request.ExpressionAttributeNames, request.ExpressionAttributeValues);
+            newItem = KeyHelper.WithCanonicalKeyNumbers(newItem, keyInfo.AttributeDefinitions);
 
             // Validate key attributes are unchanged
             foreach (var key in keyInfo.KeySchema)
@@ -273,7 +276,8 @@ public sealed partial class DynamoDbClient
         }
         else if (request.AttributeUpdates is { Count: > 0 })
         {
-            existingItem = ApplyAttributeUpdates(existingItem, request.AttributeUpdates, keyInfo);
+            existingItem = KeyHelper.WithCanonicalKeyNumbers(
+                ApplyAttributeUpdates(existingItem, request.AttributeUpdates, keyInfo), keyInfo.AttributeDefinitions);
         }
 
         var indexes = await store.GetIndexDefinitionsAsync(request.TableName, cancellationToken);
