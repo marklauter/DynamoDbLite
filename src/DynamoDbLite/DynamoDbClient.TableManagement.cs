@@ -30,12 +30,7 @@ public sealed partial class DynamoDbClient
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
 
-        ValidateKeySchema(request.KeySchema, request.AttributeDefinitions);
-
-        var gsiDefs = ValidateAndConvertGsiDefinitions(request.GlobalSecondaryIndexes, request.AttributeDefinitions);
-        var lsiDefs = ValidateAndConvertLsiDefinitions(request.LocalSecondaryIndexes, request.KeySchema, request.AttributeDefinitions);
-
-        ValidateAttributeDefinitionsCoverage(request.KeySchema, request.GlobalSecondaryIndexes, request.LocalSecondaryIndexes, request.AttributeDefinitions);
+        var (gsiDefs, lsiDefs) = ValidateTableDefinition(request);
 
         if (await store.TableExistsAsync(request.TableName, cancellationToken))
             throw new ResourceInUseException($"Table already exists: {request.TableName}");
@@ -184,6 +179,21 @@ public sealed partial class DynamoDbClient
             LastEvaluatedTableName = lastEvaluatedTableName,
             HttpStatusCode = System.Net.HttpStatusCode.OK
         };
+    }
+
+    // The table definition checks of CreateTable, shared with ImportTable so that an import
+    // rejects exactly the definitions CreateTable would, before it touches table state.
+    private static (List<IndexDefinition>? Gsis, List<IndexDefinition>? Lsis) ValidateTableDefinition(
+        CreateTableRequest request)
+    {
+        ValidateKeySchema(request.KeySchema, request.AttributeDefinitions);
+
+        var gsiDefs = ValidateAndConvertGsiDefinitions(request.GlobalSecondaryIndexes, request.AttributeDefinitions);
+        var lsiDefs = ValidateAndConvertLsiDefinitions(request.LocalSecondaryIndexes, request.KeySchema, request.AttributeDefinitions);
+
+        ValidateAttributeDefinitionsCoverage(request.KeySchema, request.GlobalSecondaryIndexes, request.LocalSecondaryIndexes, request.AttributeDefinitions);
+
+        return (gsiDefs, lsiDefs);
     }
 
     private static void ValidateKeySchema(

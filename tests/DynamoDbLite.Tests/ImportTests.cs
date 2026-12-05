@@ -671,77 +671,55 @@ public abstract class ImportTestsBase
 
     // Issue #189: every request validation precedes the table-existence check, as in real
     // DynamoDB; an invalid request for an existing table threw ResourceInUseException.
-    [Fact]
-    public async Task Import_Unsupported_Format_For_Existing_Table_Throws_Format_Error()
+    [Theory]
+    [InlineData("InputFormat", "Only DYNAMODB_JSON import format is supported")]
+    [InlineData("S3Bucket", "S3BucketSource.S3Bucket is required")]
+    [InlineData("KeySchema", "1 or 2 key schema elements are required.")]
+    [InlineData("GlobalSecondaryIndexes", "One or more parameter values were invalid: Index key attribute Undefined is not defined in AttributeDefinitions")]
+    [InlineData("AttributeDefinitions", "One or more parameter values were invalid: Number of attributes in KeySchema does not match the number defined in AttributeDefinitions")]
+    public async Task Import_Invalid_Request_For_Existing_Table_Throws_Validation_Error(
+        string invalidMember, string expectedMessage)
     {
         var request = ImportFrom(tempDir, SourceTable);
-        request.InputFormat = InputFormat.CSV;
+        Invalidate(request, invalidMember);
 
         var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
             client.ImportTableAsync(request, TestContext.Current.CancellationToken));
 
-        Assert.Equal("Only DYNAMODB_JSON import format is supported", ex.Message);
+        Assert.Equal(expectedMessage, ex.Message);
     }
 
-    [Fact]
-    public async Task Import_Missing_S3Bucket_For_Existing_Table_Throws_Required_Error()
+    private static void Invalidate(ImportTableRequest request, string member)
     {
-        var request = ImportFrom(tempDir, SourceTable);
-        request.S3BucketSource.S3Bucket = null;
-
-        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
-            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
-
-        Assert.Equal("S3BucketSource.S3Bucket is required", ex.Message);
-    }
-
-    [Fact]
-    public async Task Import_Invalid_KeySchema_For_Existing_Table_Throws_KeySchema_Error()
-    {
-        var request = ImportFrom(tempDir, SourceTable);
-        request.TableCreationParameters.KeySchema = [];
-
-        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
-            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
-
-        Assert.Equal("1 or 2 key schema elements are required.", ex.Message);
-    }
-
-    [Fact]
-    public async Task Import_Invalid_Gsi_For_Existing_Table_Throws_Index_Error()
-    {
-        var request = ImportFrom(tempDir, SourceTable);
-        request.TableCreationParameters.GlobalSecondaryIndexes =
-        [
-            new GlobalSecondaryIndex
-            {
-                IndexName = "GSI1",
-                KeySchema = [new KeySchemaElement { AttributeName = "Undefined", KeyType = KeyType.HASH }],
-                Projection = new Projection { ProjectionType = ProjectionType.ALL }
-            }
-        ];
-
-        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
-            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
-
-        Assert.Equal(
-            "One or more parameter values were invalid: Index key attribute Undefined is not defined in AttributeDefinitions",
-            ex.Message);
-    }
-
-    [Fact]
-    public async Task Import_Unused_AttributeDefinition_For_Existing_Table_Throws_Coverage_Error()
-    {
-        var request = ImportFrom(tempDir, SourceTable);
-        request.TableCreationParameters.AttributeDefinitions.Add(
-            new AttributeDefinition { AttributeName = "Unused", AttributeType = ScalarAttributeType.S });
-
-        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
-            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
-
-        Assert.Equal(
-            "One or more parameter values were invalid: Number of attributes in KeySchema does not match the number defined in AttributeDefinitions",
-            ex.Message);
+        switch (member)
+        {
+            case "InputFormat":
+                request.InputFormat = InputFormat.CSV;
+                break;
+            case "S3Bucket":
+                request.S3BucketSource.S3Bucket = null;
+                break;
+            case "KeySchema":
+                request.TableCreationParameters.KeySchema = [];
+                break;
+            case "GlobalSecondaryIndexes":
+                request.TableCreationParameters.GlobalSecondaryIndexes =
+                [
+                    new GlobalSecondaryIndex
+                    {
+                        IndexName = "GSI1",
+                        KeySchema = [new KeySchemaElement { AttributeName = "Undefined", KeyType = KeyType.HASH }],
+                        Projection = new Projection { ProjectionType = ProjectionType.ALL }
+                    }
+                ];
+                break;
+            case "AttributeDefinitions":
+                request.TableCreationParameters.AttributeDefinitions.Add(
+                    new AttributeDefinition { AttributeName = "Unused", AttributeType = ScalarAttributeType.S });
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(member), member, null);
+        }
     }
 
     // Issue #189: invalid table creation parameters were caught only by the inner CreateTable,
@@ -749,7 +727,8 @@ public abstract class ImportTestsBase
     [Fact]
     public async Task Import_Invalid_Table_Parameters_Records_No_Import()
     {
-        var request = ImportFrom(tempDir, "InvalidParamsImportTable");
+        const string tableName = "InvalidParamsImportTable";
+        var request = ImportFrom(tempDir, tableName);
         request.TableCreationParameters.KeySchema = [];
 
         _ = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
@@ -757,10 +736,10 @@ public abstract class ImportTestsBase
 
         var imports = await client.ListImportsAsync(new ListImportsRequest
         {
-            TableArn = "arn:aws:dynamodb:local:000000000000:table/InvalidParamsImportTable"
+            TableArn = $"arn:aws:dynamodb:local:000000000000:table/{tableName}"
         }, TestContext.Current.CancellationToken);
         Assert.Empty(imports.ImportSummaryList);
-        Assert.False(await TableExistsAsync("InvalidParamsImportTable"));
+        Assert.False(await TableExistsAsync(tableName));
     }
 
     // Review finding: ZstdSharp's DecompressionStream defaults to leaveOpen: true, so disposing

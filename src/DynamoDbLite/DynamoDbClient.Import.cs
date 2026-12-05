@@ -36,9 +36,15 @@ public sealed partial class DynamoDbClient
         // it looks at table state or records the import, so an invalid request is rejected with
         // its validation error even when the table exists, and leaves no import record behind.
         var tableParams = request.TableCreationParameters;
-        ValidateKeySchema(tableParams.KeySchema, tableParams.AttributeDefinitions);
-        _ = ValidateAndConvertGsiDefinitions(tableParams.GlobalSecondaryIndexes, tableParams.AttributeDefinitions);
-        ValidateAttributeDefinitionsCoverage(tableParams.KeySchema, tableParams.GlobalSecondaryIndexes, null, tableParams.AttributeDefinitions);
+        var createTableRequest = new CreateTableRequest
+        {
+            TableName = tableParams.TableName,
+            KeySchema = tableParams.KeySchema,
+            AttributeDefinitions = tableParams.AttributeDefinitions,
+            ProvisionedThroughput = tableParams.ProvisionedThroughput,
+            GlobalSecondaryIndexes = tableParams.GlobalSecondaryIndexes,
+        };
+        _ = ValidateTableDefinition(createTableRequest);
 
         if (await store.TableExistsAsync(tableName, cancellationToken))
             throw new ResourceInUseException($"Table already exists: {tableName}");
@@ -56,14 +62,7 @@ public sealed partial class DynamoDbClient
 
         // Create the table before importing into it, so another caller cannot create the same
         // table between the check and the creation.
-        _ = await CreateTableAsync(new CreateTableRequest
-        {
-            TableName = tableParams.TableName,
-            KeySchema = tableParams.KeySchema,
-            AttributeDefinitions = tableParams.AttributeDefinitions,
-            ProvisionedThroughput = tableParams.ProvisionedThroughput,
-            GlobalSecondaryIndexes = tableParams.GlobalSecondaryIndexes,
-        }, cancellationToken);
+        _ = await CreateTableAsync(createTableRequest, cancellationToken);
 
         // Real DynamoDB completes the import server-side after responding, so the response always
         // reports IN_PROGRESS and the caller polls DescribeImport for the terminal status. There is
