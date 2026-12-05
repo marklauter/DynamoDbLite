@@ -1,13 +1,13 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 
 namespace DynamoDbLite;
 
-/// <summary>Stored timestamps: round-trip UTC strings, returned as the SDK unmarshals them (UTC, millisecond precision).</summary>
+/// <summary>Stored timestamps: UTC strings at millisecond precision, returned as the SDK unmarshals them (Kind Utc).</summary>
 internal static class Timestamp
 {
-    internal static string Now() => DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+    internal static string Now() => DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
 
+    // Truncation also covers rows stored at 100 ns precision by earlier versions.
     internal static DateTime Parse(string value)
     {
         var parsed = DateTime.Parse(
@@ -15,6 +15,5 @@ internal static class Timestamp
         return parsed.AddTicks(-(parsed.Ticks % TimeSpan.TicksPerMillisecond));
     }
 
-    [return: NotNullIfNotNull(nameof(value))]
     internal static DateTime? ParseOptional(string? value) => value is null ? null : Parse(value);
 }

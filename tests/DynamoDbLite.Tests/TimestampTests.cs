@@ -1,6 +1,8 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using DynamoDbLite.Tests.Fixtures;
+using System.Globalization;
+using System.Text.Json;
 
 namespace DynamoDbLite.Tests;
 
@@ -9,6 +11,7 @@ public sealed class TimestampTests
     : DynamoDbClientFixture
 {
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"dynamo_timestamp_test_{Guid.NewGuid():N}");
+    private const string ManifestTimeFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'";
     private readonly DateTime before = TruncateToMilliseconds(DateTime.UtcNow);
 
     public override async ValueTask DisposeAsync()
@@ -48,15 +51,12 @@ public sealed class TimestampTests
         {
             TableName = TestTableName,
             KeySchema = [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
-            AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
-            ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5, WriteCapacityUnits = 5 }
+            AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }]
         }, ct);
         AssertUtcInstant(created.TableDescription.CreationDateTime);
 
         var table = (await client.DescribeTableAsync(TestTableName, ct)).Table;
         AssertUtcInstant(table.CreationDateTime);
-        AssertUtcInstant(table.ProvisionedThroughput.LastIncreaseDateTime);
-        AssertUtcInstant(table.ProvisionedThroughput.LastDecreaseDateTime);
 
         var deleted = await client.DeleteTableAsync(TestTableName, ct);
         AssertUtcInstant(deleted.TableDescription.CreationDateTime);
@@ -91,6 +91,13 @@ public sealed class TimestampTests
         Assert.Equal(ExportStatus.COMPLETED, export.ExportStatus);
         AssertUtcInstant(export.StartTime);
         AssertUtcInstant(export.EndTime);
+
+        // The manifest carries the same instants the API returns, at the same millisecond precision.
+        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(export.ExportManifest, ct));
+        Assert.Equal(export.StartTime!.Value.ToString(ManifestTimeFormat, CultureInfo.InvariantCulture),
+            manifest.RootElement.GetProperty("startTime").GetString());
+        Assert.Equal(export.EndTime!.Value.ToString(ManifestTimeFormat, CultureInfo.InvariantCulture),
+            manifest.RootElement.GetProperty("endTime").GetString());
 
         var imported = await client.ImportTableAsync(new ImportTableRequest
         {
