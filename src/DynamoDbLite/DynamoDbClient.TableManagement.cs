@@ -380,21 +380,15 @@ public sealed partial class DynamoDbClient
     }
 
     /// <inheritdoc/>
-    public async Task<UpdateTableResponse> UpdateTableAsync(
+    public Task<UpdateTableResponse> UpdateTableAsync(
         string tableName,
         ProvisionedThroughput provisionedThroughput,
-        CancellationToken cancellationToken = default)
-    {
-        ThrowIfDisposed();
-        var description = await store.GetTableDescriptionAsync(tableName, cancellationToken)
-            ?? throw Validation.TableNotFound(tableName);
-
-        return new UpdateTableResponse
+        CancellationToken cancellationToken = default) =>
+        UpdateTableAsync(new UpdateTableRequest
         {
-            TableDescription = description,
-            HttpStatusCode = System.Net.HttpStatusCode.OK
-        };
-    }
+            TableName = tableName,
+            ProvisionedThroughput = provisionedThroughput
+        }, cancellationToken);
 
     /// <inheritdoc/>
     public async Task<UpdateTableResponse> UpdateTableAsync(
@@ -407,6 +401,9 @@ public sealed partial class DynamoDbClient
 
         var description = await store.GetTableDescriptionAsync(request.TableName, cancellationToken)
             ?? throw Validation.TableNotFound(request.TableName);
+
+        if (!HasUpdate(request))
+            throw new AmazonDynamoDBException("Nothing to update") { ErrorCode = "ValidationException" };
 
         if (request.GlobalSecondaryIndexUpdates is { Count: > 0 })
         {
@@ -479,4 +476,18 @@ public sealed partial class DynamoDbClient
             HttpStatusCode = System.Net.HttpStatusCode.OK
         };
     }
+
+    // AttributeDefinitions and MultiRegionConsistency only qualify other updates.
+    private static bool HasUpdate(UpdateTableRequest request) =>
+        request.ProvisionedThroughput is not null
+        || request.BillingMode is not null
+        || request.StreamSpecification is not null
+        || request.GlobalSecondaryIndexUpdates is { Count: > 0 }
+        || request.SSESpecification is not null
+        || request.ReplicaUpdates is { Count: > 0 }
+        || request.GlobalTableWitnessUpdates is { Count: > 0 }
+        || request.TableClass is not null
+        || request.DeletionProtectionEnabled is not null
+        || request.OnDemandThroughput is not null
+        || request.WarmThroughput is not null;
 }

@@ -341,7 +341,7 @@ public sealed class TableManagementTests
 
         var created = await client.CreateTableAsync(request, ct);
         var described = await client.DescribeTableAsync("Unchanged", ct);
-        var updated = await client.UpdateTableAsync(new UpdateTableRequest { TableName = "Unchanged" }, ct);
+        var updated = await client.UpdateTableAsync(new UpdateTableRequest { TableName = "Unchanged", DeletionProtectionEnabled = false }, ct);
         var deleted = await client.DeleteTableAsync("Unchanged", ct);
 
         foreach (var throughput in new[]
@@ -358,6 +358,145 @@ public sealed class TableManagementTests
             Assert.Equal(rcu ?? 0, throughput.ReadCapacityUnits);
             Assert.Equal(wcu ?? 0, throughput.WriteCapacityUnits);
         }
+    }
+
+    // ── UpdateTableAsync ───────────────────────────────────────────────
+
+    public static TheoryData<StoreType, string> EmptyUpdates()
+    {
+        var data = new TheoryData<StoreType, string>();
+        foreach (var st in new[] { StoreType.DdbLiteFile, StoreType.DdbLite })
+        {
+            data.Add(st, "none");
+            data.Add(st, "attribute definitions only");
+            data.Add(st, "empty GSI updates");
+            data.Add(st, "empty replica updates");
+            data.Add(st, "empty witness updates");
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(EmptyUpdates))]
+    public async Task UpdateTableAsync_nothing_to_update_throws_ValidationException(StoreType st, string shape)
+    {
+        var client = Client(st);
+        _ = await CreateSimpleTableAsync(client, "Empty");
+        var request = new UpdateTableRequest { TableName = "Empty" };
+        switch (shape)
+        {
+            case "attribute definitions only":
+                request.AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }];
+                break;
+            case "empty GSI updates":
+                request.GlobalSecondaryIndexUpdates = [];
+                break;
+            case "empty replica updates":
+                request.ReplicaUpdates = [];
+                break;
+            case "empty witness updates":
+                request.GlobalTableWitnessUpdates = [];
+                break;
+        }
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(request, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Equal("Nothing to update", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
+    public async Task UpdateTableAsync_throughput_overload_without_throughput_throws_ValidationException(StoreType st)
+    {
+        var client = Client(st);
+        _ = await CreateSimpleTableAsync(client, "Empty");
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync("Empty", null!, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Equal("Nothing to update", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
+    public async Task UpdateTableAsync_nothing_to_update_on_missing_table_throws_ResourceNotFound(StoreType st)
+    {
+        var client = Client(st);
+
+        _ = await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
+            client.UpdateTableAsync(new UpdateTableRequest { TableName = "Missing" }, TestContext.Current.CancellationToken));
+    }
+
+    public static TheoryData<StoreType, string> SingleFieldUpdates()
+    {
+        var data = new TheoryData<StoreType, string>();
+        foreach (var st in new[] { StoreType.DdbLiteFile, StoreType.DdbLite })
+        {
+            foreach (var field in new[]
+            {
+                "BillingMode", "ProvisionedThroughput", "StreamSpecification", "SSESpecification",
+                "ReplicaUpdates", "GlobalTableWitnessUpdates", "TableClass", "DeletionProtectionEnabled",
+                "OnDemandThroughput", "WarmThroughput",
+            })
+            {
+                data.Add(st, field);
+            }
+        }
+
+        return data;
+    }
+
+    // Each field AWS accepts as an update on its own; DynamoDbLite accepts them all, applied or not.
+    [Theory]
+    [MemberData(nameof(SingleFieldUpdates))]
+    public async Task UpdateTableAsync_single_field_update_is_accepted(StoreType st, string field)
+    {
+        var client = Client(st);
+        _ = await CreateSimpleTableAsync(client, "Single");
+        var request = new UpdateTableRequest { TableName = "Single" };
+        switch (field)
+        {
+            case "BillingMode":
+                request.BillingMode = BillingMode.PAY_PER_REQUEST;
+                break;
+            case "ProvisionedThroughput":
+                request.ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 1, WriteCapacityUnits = 1 };
+                break;
+            case "StreamSpecification":
+                request.StreamSpecification = new StreamSpecification { StreamEnabled = true, StreamViewType = StreamViewType.NEW_IMAGE };
+                break;
+            case "SSESpecification":
+                request.SSESpecification = new SSESpecification { Enabled = true };
+                break;
+            case "ReplicaUpdates":
+                request.ReplicaUpdates = [new ReplicationGroupUpdate { Create = new CreateReplicationGroupMemberAction { RegionName = "us-west-2" } }];
+                break;
+            case "GlobalTableWitnessUpdates":
+                request.GlobalTableWitnessUpdates = [new GlobalTableWitnessGroupUpdate { Create = new CreateGlobalTableWitnessGroupMemberAction { RegionName = "us-west-2" } }];
+                break;
+            case "TableClass":
+                request.TableClass = TableClass.STANDARD_INFREQUENT_ACCESS;
+                break;
+            case "DeletionProtectionEnabled":
+                request.DeletionProtectionEnabled = false;
+                break;
+            case "OnDemandThroughput":
+                request.OnDemandThroughput = new OnDemandThroughput { MaxReadRequestUnits = 10 };
+                break;
+            case "WarmThroughput":
+                request.WarmThroughput = new WarmThroughput { ReadUnitsPerSecond = 13000 };
+                break;
+        }
+
+        var response = await client.UpdateTableAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal("Single", response.TableDescription.TableName);
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────

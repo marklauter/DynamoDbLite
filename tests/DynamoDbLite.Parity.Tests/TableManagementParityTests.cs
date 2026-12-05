@@ -187,6 +187,49 @@ public sealed class TableManagementParityTests(DynamoDbFixture fixture)
 
     [Theory]
     [BackendData]
+    public async Task UpdateTableAsync_with_nothing_to_update_throws_ValidationException(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var tableName = TestTables.UniqueName("upd_none");
+        await TestTables.CreateAndWaitAsync(client, TestTables.HashKeyString(tableName), ct);
+
+        var empty = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(new UpdateTableRequest { TableName = tableName }, ct));
+        var attributesOnly = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(new UpdateTableRequest
+            {
+                TableName = tableName,
+                AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
+            }, ct));
+
+        foreach (var ex in new[] { empty, attributesOnly })
+        {
+            Assert.Equal("ValidationException", ex.ErrorCode);
+            Assert.Equal("Nothing to update", ex.Message);
+        }
+    }
+
+    [Theory]
+    [BackendData]
+    public async Task UpdateTableAsync_with_only_DeletionProtectionEnabled_is_accepted(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var tableName = TestTables.UniqueName("upd_dp");
+        await TestTables.CreateAndWaitAsync(client, TestTables.HashKeyString(tableName), ct);
+
+        var response = await client.UpdateTableAsync(new UpdateTableRequest
+        {
+            TableName = tableName,
+            DeletionProtectionEnabled = false,
+        }, ct);
+
+        Assert.Equal(tableName, response.TableDescription.TableName);
+    }
+
+    [Theory]
+    [BackendData]
     public async Task DeleteTableAsync_removes_from_ListTables_and_DescribeTable_throws_ResourceNotFound(ParityBackend backend)
     {
         var ct = TestContext.Current.CancellationToken;
