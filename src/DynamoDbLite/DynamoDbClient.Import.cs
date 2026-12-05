@@ -123,7 +123,6 @@ public sealed partial class DynamoDbClient
                             continue;
 
                         processedCount++;
-                        processedBytes += line.Length;
 
                         // Each line is {"Item":{...dynamodb json...}}
                         using var doc = JsonDocument.Parse(line);
@@ -139,6 +138,13 @@ public sealed partial class DynamoDbClient
 
                         importedCount++;
                     }
+
+                    // Real DynamoDB reports the size of the source data it processed, uncompressed:
+                    // its documented example counts every byte of a one-item CSV object, header and
+                    // newline included, and import is billed on that uncompressed size. The reader's
+                    // base stream counts the decompressed bytes read, so after the last line it
+                    // holds the whole object's size.
+                    processedBytes += reader.BaseStream.Position;
                 }
                 // A file that fails to read names the file and the compression, rather than
                 // surfacing as a bare JSON parse error or codec message.

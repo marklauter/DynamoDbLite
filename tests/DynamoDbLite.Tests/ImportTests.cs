@@ -533,6 +533,13 @@ public abstract class ImportTestsBase
         return compressor.Wrap(data).ToArray();
     }
 
+    private static byte[] Compress(string compression, byte[] plain) => compression switch
+    {
+        "GZIP" => Gzip(plain),
+        "ZSTD" => Zstd(plain),
+        _ => plain,
+    };
+
     // An empty value leaves InputCompressionType unset, which imports as plain JSON lines and reports NONE.
     // Issue #187: the ImportTable response reports the same value as DescribeImport.
     [Theory]
@@ -560,6 +567,36 @@ public abstract class ImportTestsBase
         Assert.Equal(expected, response.InputCompressionType);
         Assert.Equal(expected, description.InputCompressionType);
         await AssertImportedTwoItemsAsync(description, tableName);
+    }
+
+    // Issue #188: ProcessedSizeBytes counted UTF-16 characters per non-blank line. Real DynamoDB
+    // reports the bytes of source data it processed, uncompressed, newlines and blank lines included.
+    [Theory]
+    [InlineData("GZIP")]
+    [InlineData("ZSTD")]
+    [InlineData("NONE")]
+    public async Task Import_Reports_ProcessedSizeBytes_As_Uncompressed_Source_Bytes(string compression)
+    {
+        var first = PlainJsonLines(
+            """{"Item":{"PK":{"S":"pk1"},"Name":{"S":"Zoë – café ☕ 𝄞"}}}""",
+            string.Empty,
+            """{"Item":{"PK":{"S":"pk2"}}}""");
+        var second = PlainJsonLines("""{"Item":{"PK":{"S":"pk3"},"Name":{"S":"日本語"}}}""");
+        var tableName = $"ProcessedBytes{compression}ImportTable";
+        var source = await WriteDataFileAsync(
+            Path.Combine(tempDir, tableName), "00000000.json.cmp", Compress(compression, first));
+        var dataDir = Directory.GetDirectories(Path.Combine(source, "AWSDynamoDB")).Single();
+        await File.WriteAllBytesAsync(
+            Path.Combine(dataDir, "data", "00000001.json.cmp"), Compress(compression, second),
+            TestContext.Current.CancellationToken);
+        var request = ImportFrom(source, tableName);
+        request.InputCompressionType = new InputCompressionType(compression);
+
+        var description = await ImportAndDescribeAsync(request);
+
+        Assert.Equal(ImportStatus.COMPLETED, description.ImportStatus);
+        Assert.Equal(3, description.ImportedItemCount);
+        Assert.Equal(first.Length + second.Length, description.ProcessedSizeBytes);
     }
 
     [Theory]
