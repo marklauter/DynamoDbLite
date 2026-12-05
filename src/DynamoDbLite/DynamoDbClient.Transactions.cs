@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using DynamoDbLite.Expressions;
 using DynamoDbLite.SqliteStores;
 using DynamoDbLite.SqliteStores.Models;
 using System.Net;
@@ -223,7 +224,7 @@ public sealed partial class DynamoDbClient
             else
             {
                 var ttlAttr = metadataByTable[ra.TableName].TtlAttributeName;
-                var itemToWrite = computedItems[i]!;
+                var itemToWrite = KeyHelper.WithCanonicalKeyNumbers(computedItems[i]!, ra.KeyInfo.AttributeDefinitions);
                 double? ttlEpoch = ttlAttr is not null && TtlEpochParser.TryParse(itemToWrite, ttlAttr, out var epoch) ? epoch : null;
                 var itemJson = AttributeValueSerializer.Serialize(itemToWrite);
                 var skNum = ComputeSkNum(ra.Sk, ra.KeyInfo);

@@ -152,6 +152,113 @@ internal abstract class SqliteStore
                 ON items (table_name, pk, sk_num)
                 WHERE sk_num IS NOT NULL;
             """);
+
+        MigrateToCanonicalNumberKeys(connection);
+    }
+
+    private const long CanonicalNumberKeysVersion = 1;
+
+    // A database written before number keys were canonical can hold "1.0" or "01" as a key, which no
+    // lookup reaches. Rewrites those keys once and records that in user_version; a new database has no
+    // tables to visit.
+    [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Index table names come from IndexTableName over stored table and index names, as everywhere in this store.")]
+    private static void MigrateToCanonicalNumberKeys(SqliteConnection connection)
+    {
+        const string versionSql = "PRAGMA user_version";
+        if (connection.ExecuteScalar<long>(versionSql) >= CanonicalNumberKeysVersion)
+            return;
+
+        using var transaction = connection.BeginTransaction(deferred: false);
+        if (connection.ExecuteScalar<long>(versionSql, transaction: transaction) >= CanonicalNumberKeysVersion)
+            return;
+
+        var tables = connection.Query<TableKeysRow>(
+            """
+            SELECT
+                table_name                      AS TableName,
+                key_schema_json                 AS KeySchemaJson,
+                attribute_definitions_json      AS AttributeDefinitionsJson,
+                global_secondary_indexes_json   AS GlobalSecondaryIndexesJson,
+                local_secondary_indexes_json    AS LocalSecondaryIndexesJson
+            FROM tables
+            """,
+            transaction: transaction).AsList();
+
+        foreach (var table in tables)
+        {
+            var attributeDefinitions = DeserializeAttributeDefinitions(table.AttributeDefinitionsJson);
+            if (!attributeDefinitions.Exists(static d => d.AttributeType == ScalarAttributeType.N))
+                continue;
+
+            var keySchema = DeserializeKeySchema(table.KeySchemaJson);
+            var changed = false;
+            var rows = connection.Query<ItemRow>(
+                "SELECT pk AS Pk, sk AS Sk, item_json AS ItemJson FROM items WHERE table_name = @TableName",
+                new { table.TableName },
+                transaction).AsList();
+            foreach (var row in rows)
+            {
+                var item = AttributeValueSerializer.Deserialize(row.ItemJson);
+                var canonical = KeyHelper.WithCanonicalKeyNumbers(item, attributeDefinitions);
+                if (ReferenceEquals(canonical, item))
+                    continue;
+
+                changed = true;
+                var (pk, sk) = KeyHelper.ExtractKeys(canonical, keySchema, attributeDefinitions);
+
+                // OR REPLACE drops a row that already holds the canonical key: equal keys are one item.
+                _ = connection.Execute(
+                    """
+                    UPDATE OR REPLACE items SET pk = @pk, sk = @sk, item_json = @itemJson
+                    WHERE table_name = @tableName AND pk = @oldPk AND sk = @oldSk
+                    """,
+                    new { pk, sk, itemJson = AttributeValueSerializer.Serialize(canonical), tableName = table.TableName, oldPk = row.Pk, oldSk = row.Sk },
+                    transaction);
+            }
+
+            List<IndexDefinition> indexes =
+            [
+                .. DeserializeIndexDefinitions(table.GlobalSecondaryIndexesJson),
+                .. DeserializeIndexDefinitions(table.LocalSecondaryIndexesJson)
+            ];
+            if (!changed || indexes.Count == 0)
+                continue;
+
+            var items = connection.Query<(string Pk, string Sk, double? TtlEpoch, string ItemJson)>(
+                "SELECT pk, sk, ttl_epoch, item_json FROM items WHERE table_name = @TableName",
+                new { table.TableName },
+                transaction).AsList();
+            foreach (var index in indexes)
+            {
+                var idxTable = IndexTableName(table.TableName, index.IndexName);
+                _ = connection.Execute($"""DELETE FROM "{idxTable}" """, transaction: transaction);
+                foreach (var (tablePk, tableSk, ttlEpoch, itemJson) in items)
+                {
+                    if (KeyHelper.TryExtractIndexKeys(AttributeValueSerializer.Deserialize(itemJson), index.KeySchema, attributeDefinitions) is not var (indexPk, indexSk))
+                        continue;
+
+                    _ = connection.Execute(
+                        $"""
+                        INSERT INTO "{idxTable}" (pk, sk, sk_num, table_pk, table_sk, ttl_epoch, item_json)
+                        VALUES (@indexPk, @indexSk, @indexSkNum, @tablePk, @tableSk, @ttlEpoch, @itemJson)
+                        """,
+                        new
+                        {
+                            indexPk,
+                            indexSk,
+                            indexSkNum = ComputeIndexSkNum(indexSk, index.KeySchema, attributeDefinitions),
+                            tablePk,
+                            tableSk,
+                            ttlEpoch,
+                            itemJson
+                        },
+                        transaction);
+                }
+            }
+        }
+
+        _ = connection.Execute($"PRAGMA user_version = {CanonicalNumberKeysVersion}", transaction: transaction);
+        transaction.Commit();
     }
 
     private static void EnsureTtlEpochColumn(SqliteConnection connection)

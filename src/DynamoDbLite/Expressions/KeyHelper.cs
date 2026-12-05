@@ -1,6 +1,7 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using DynamoDbLite.SqliteStores.Models;
+using System.Globalization;
 
 namespace DynamoDbLite.Expressions;
 
@@ -57,10 +58,91 @@ internal static class KeyHelper
         return attrDef.AttributeType.Value switch
         {
             "S" => value.S,
-            "N" => value.N,
+            "N" => CanonicalNumber(value.N),
             "B" => Convert.ToBase64String(GetSpan(value.B)),
             _ => throw Validation.Error($"Unsupported key type: {attrDef.AttributeType.Value}")
         };
+    }
+
+    // DynamoDB's form of a number, so equal numbers make one key: plain notation, no leading or
+    // trailing zeros ("1.0", "1e0" and "01" are all "1"). Text that is not a number comes back as is.
+    internal static string CanonicalNumber(string text)
+    {
+        var span = text.AsSpan();
+        var i = 0;
+        var isNegative = false;
+        if (i < span.Length && span[i] is '+' or '-')
+            isNegative = span[i++] == '-';
+
+        var digits = span.Length <= 256 ? stackalloc char[span.Length] : new char[span.Length];
+        var count = 0;
+        var integerDigits = 0;
+        var seenPoint = false;
+        for (; i < span.Length; i++)
+        {
+            var c = span[i];
+            if (c == '.' && !seenPoint)
+                seenPoint = true;
+            else if (char.IsAsciiDigit(c))
+                digits[count++] = c;
+            else
+                break;
+
+            if (!seenPoint)
+                integerDigits = count;
+        }
+
+        var exponent = 0;
+        if (count == 0
+            || i < span.Length && (span[i] is not ('e' or 'E')
+                || !int.TryParse(span[(i + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent)))
+            return text;
+
+        var leadingZeros = digits[..count].IndexOfAnyExcept('0');
+        if (leadingZeros < 0)
+            return "0";
+
+        var significant = digits[leadingZeros..count].TrimEnd('0');
+
+        // The decimal point sits after this many of the significant digits.
+        var point = (long)integerDigits - leadingZeros + exponent;
+        if (point is > 200 or < -200)
+            return text;
+
+        var sign = isNegative ? "-" : "";
+        var digitText = significant.ToString();
+        return point <= 0
+            ? string.Concat(sign, "0.", new string('0', (int)-point), digitText)
+            : point >= digitText.Length
+            ? string.Concat(sign, digitText, new string('0', (int)point - digitText.Length))
+            : string.Concat(sign, digitText.AsSpan(0, (int)point), ".", digitText.AsSpan((int)point));
+    }
+
+    // The item with its N-typed key attributes, table and index, in canonical form, as DynamoDB stores
+    // them. Returns the item itself when none changes; never modifies it.
+    internal static Dictionary<string, AttributeValue> WithCanonicalKeyNumbers(
+        Dictionary<string, AttributeValue> item,
+        List<AttributeDefinition> attributeDefinitions)
+    {
+        var result = item;
+        foreach (var definition in attributeDefinitions)
+        {
+            if (definition.AttributeType != ScalarAttributeType.N
+                || !item.TryGetValue(definition.AttributeName, out var value)
+                || value.N is null)
+                continue;
+
+            var canonical = CanonicalNumber(value.N);
+            if (canonical == value.N)
+                continue;
+
+            if (ReferenceEquals(result, item))
+                result = new Dictionary<string, AttributeValue>(item);
+
+            result[definition.AttributeName] = new AttributeValue { N = canonical };
+        }
+
+        return result;
     }
 
     internal static AttributeValue BuildKeyAttributeValue(string value, ScalarAttributeType type) =>

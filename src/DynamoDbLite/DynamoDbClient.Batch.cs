@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using DynamoDbLite.Expressions;
 using DynamoDbLite.SqliteStores;
 using DynamoDbLite.SqliteStores.Models;
 using System.Net;
@@ -136,7 +137,8 @@ public sealed partial class DynamoDbClient
                     if (!seenKeys.Add((tableName, pk, sk)))
                         throw Validation.Error("Provided list of item keys contains duplicates");
 
-                    var itemJson = AttributeValueSerializer.Serialize(writeRequest.PutRequest.Item);
+                    var itemJson = AttributeValueSerializer.Serialize(
+                        KeyHelper.WithCanonicalKeyNumbers(writeRequest.PutRequest.Item, keyInfo.AttributeDefinitions));
                     var skNum = ComputeSkNum(sk, keyInfo);
                     double? ttlEpoch = ttlAttr is not null && TtlEpochParser.TryParse(writeRequest.PutRequest.Item, ttlAttr, out var epoch) ? epoch : null;
                     operations.Add(new BatchWriteOperation(tableName, pk, sk, skNum, ttlEpoch, itemJson));
