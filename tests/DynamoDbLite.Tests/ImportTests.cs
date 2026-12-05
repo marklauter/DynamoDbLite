@@ -669,6 +669,100 @@ public abstract class ImportTestsBase
         Assert.Equal("ValidationException", ex.ErrorCode);
     }
 
+    // Issue #189: every request validation precedes the table-existence check, as in real
+    // DynamoDB; an invalid request for an existing table threw ResourceInUseException.
+    [Fact]
+    public async Task Import_Unsupported_Format_For_Existing_Table_Throws_Format_Error()
+    {
+        var request = ImportFrom(tempDir, SourceTable);
+        request.InputFormat = InputFormat.CSV;
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
+
+        Assert.Equal("Only DYNAMODB_JSON import format is supported", ex.Message);
+    }
+
+    [Fact]
+    public async Task Import_Missing_S3Bucket_For_Existing_Table_Throws_Required_Error()
+    {
+        var request = ImportFrom(tempDir, SourceTable);
+        request.S3BucketSource.S3Bucket = null;
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
+
+        Assert.Equal("S3BucketSource.S3Bucket is required", ex.Message);
+    }
+
+    [Fact]
+    public async Task Import_Invalid_KeySchema_For_Existing_Table_Throws_KeySchema_Error()
+    {
+        var request = ImportFrom(tempDir, SourceTable);
+        request.TableCreationParameters.KeySchema = [];
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
+
+        Assert.Equal("1 or 2 key schema elements are required.", ex.Message);
+    }
+
+    [Fact]
+    public async Task Import_Invalid_Gsi_For_Existing_Table_Throws_Index_Error()
+    {
+        var request = ImportFrom(tempDir, SourceTable);
+        request.TableCreationParameters.GlobalSecondaryIndexes =
+        [
+            new GlobalSecondaryIndex
+            {
+                IndexName = "GSI1",
+                KeySchema = [new KeySchemaElement { AttributeName = "Undefined", KeyType = KeyType.HASH }],
+                Projection = new Projection { ProjectionType = ProjectionType.ALL }
+            }
+        ];
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            "One or more parameter values were invalid: Index key attribute Undefined is not defined in AttributeDefinitions",
+            ex.Message);
+    }
+
+    [Fact]
+    public async Task Import_Unused_AttributeDefinition_For_Existing_Table_Throws_Coverage_Error()
+    {
+        var request = ImportFrom(tempDir, SourceTable);
+        request.TableCreationParameters.AttributeDefinitions.Add(
+            new AttributeDefinition { AttributeName = "Unused", AttributeType = ScalarAttributeType.S });
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            "One or more parameter values were invalid: Number of attributes in KeySchema does not match the number defined in AttributeDefinitions",
+            ex.Message);
+    }
+
+    // Issue #189: invalid table creation parameters were caught only by the inner CreateTable,
+    // after the import record was written, so a rejected request left an orphan import behind.
+    [Fact]
+    public async Task Import_Invalid_Table_Parameters_Records_No_Import()
+    {
+        var request = ImportFrom(tempDir, "InvalidParamsImportTable");
+        request.TableCreationParameters.KeySchema = [];
+
+        _ = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.ImportTableAsync(request, TestContext.Current.CancellationToken));
+
+        var imports = await client.ListImportsAsync(new ListImportsRequest
+        {
+            TableArn = "arn:aws:dynamodb:local:000000000000:table/InvalidParamsImportTable"
+        }, TestContext.Current.CancellationToken);
+        Assert.Empty(imports.ImportSummaryList);
+        Assert.False(await TableExistsAsync("InvalidParamsImportTable"));
+    }
+
     // Review finding: ZstdSharp's DecompressionStream defaults to leaveOpen: true, so disposing
     // the reader left the data file open after a ZSTD import.
     [Theory]
