@@ -37,6 +37,8 @@ internal static class ExportHelper
         string exportDir, string exportArn, string tableName,
         long itemCount, long billedSize, string startTime, string endTime, string format)
     {
+        startTime = Timestamp.ToMilliseconds(startTime);
+        endTime = Timestamp.ToMilliseconds(endTime);
         var manifest = new
         {
             version = "2020-06-30",

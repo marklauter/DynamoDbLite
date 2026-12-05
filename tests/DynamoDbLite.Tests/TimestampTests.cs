@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using DynamoDbLite.SqliteStores;
 using DynamoDbLite.Tests.Fixtures;
 using System.Globalization;
 using System.Text.Json;
@@ -123,5 +124,29 @@ public sealed class TimestampTests
         var summary = Assert.Single((await client.ListImportsAsync(new ListImportsRequest(), ct)).ImportSummaryList);
         AssertUtcInstant(summary.StartTime);
         AssertUtcInstant(summary.EndTime);
+    }
+}
+
+public sealed class TimestampOrderingTests
+{
+    // Records created back to back must list newest first, even when their ARNs sort the other way,
+    // so stored timestamps need enough precision to separate them.
+    [Fact]
+    public async Task Back_To_Back_Exports_List_Newest_First()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var store = new InMemorySqliteStore(
+            new DynamoDbLiteOptions($"Data Source=Test_{Guid.NewGuid():N};Mode=Memory;Cache=Shared"));
+
+        var created = new List<string>();
+        for (var i = 0; i < 20; i++)
+        {
+            var arn = $"arn:aws:dynamodb:local:000000000000:table/T/export/{99 - i:D2}";
+            await store.CreateExportRecordAsync(arn, "T", "DYNAMODB_JSON", "bucket", "", Timestamp.Now(), null, ct);
+            created.Add(arn);
+        }
+
+        var listed = await store.ListExportRecordsAsync(null, null, null, ct);
+        Assert.Equal(Enumerable.Reverse(created), listed.Select(static r => r.ExportArn));
     }
 }
