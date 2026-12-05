@@ -35,7 +35,7 @@ public sealed partial class DynamoDbClient
             ?? throw new AmazonDynamoDBException("S3BucketSource.S3Bucket is required");
         var s3KeyPrefix = request.S3BucketSource.S3KeyPrefix ?? string.Empty;
         var format = "DYNAMODB_JSON";
-        var compression = request.InputCompressionType?.Value ?? "NONE";
+        var compression = ValidateInputCompressionType(request.InputCompressionType);
         var importArn = ExportHelper.GenerateImportArn(tableName);
         var startTime = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
 
@@ -61,7 +61,7 @@ public sealed partial class DynamoDbClient
         // reports IN_PROGRESS and the caller polls DescribeImport for the terminal status. There is
         // no server here, so the work runs inline and the record is already terminal by the time
         // the caller can poll. The reported status stays IN_PROGRESS for parity with the API shape.
-        await ExecuteImportAsync(importArn, tableName, s3Bucket, s3KeyPrefix);
+        await ExecuteImportAsync(importArn, tableName, s3Bucket, s3KeyPrefix, compression);
 
         return new ImportTableResponse
         {
@@ -82,7 +82,7 @@ public sealed partial class DynamoDbClient
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Import failures are reported through the import record's FAILED status, matching the API contract, rather than thrown")]
     private async Task ExecuteImportAsync(
         string importArn, string tableName,
-        string s3Bucket, string s3KeyPrefix)
+        string s3Bucket, string s3KeyPrefix, string compression)
     {
         try
         {
@@ -113,8 +113,8 @@ public sealed partial class DynamoDbClient
 
             foreach (var filePath in dataFiles)
             {
-                var lines = await File.ReadAllLinesAsync(filePath);
-                foreach (var line in lines)
+                using var reader = new StreamReader(ImportDataFile.Open(filePath, compression));
+                while (await ImportDataFile.ReadLineAsync(reader, filePath, compression) is { } line)
                 {
                     if (string.IsNullOrWhiteSpace(line))
                         continue;
@@ -157,6 +157,20 @@ public sealed partial class DynamoDbClient
                 LogImportStatusWriteFailed(writeEx, importArn, ex.Message);
             }
         }
+    }
+
+    // Real DynamoDB rejects a value outside the InputCompressionType enum at request validation,
+    // before any import record exists. Unset means NONE.
+    private static string ValidateInputCompressionType(InputCompressionType? compressionType)
+    {
+        var compression = compressionType?.Value ?? ImportDataFile.None;
+        return ImportDataFile.IsSupported(compression)
+            ? compression
+            : throw new AmazonDynamoDBException(
+                $"1 validation error detected: Value '{compression}' at 'inputCompressionType' failed to satisfy constraint: Member must satisfy enum value set: [ZSTD, NONE, GZIP]")
+            {
+                ErrorCode = "ValidationException",
+            };
     }
 
     /// <inheritdoc/>

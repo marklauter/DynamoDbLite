@@ -101,7 +101,9 @@ internal static class ExportHelper
             if (!Directory.Exists(dataDir))
                 continue;
 
-            allFiles.AddRange(Directory.GetFiles(dataDir, "*.json"));
+            // Real DynamoDB imports every object under the source prefix regardless of name, and its
+            // own exports name data files *.json.gz, so the extension does not filter here.
+            allFiles.AddRange(Directory.GetFiles(dataDir));
         }
 
         allFiles.Sort(StringComparer.Ordinal);
