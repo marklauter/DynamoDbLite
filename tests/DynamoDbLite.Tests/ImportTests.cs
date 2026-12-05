@@ -447,14 +447,18 @@ public abstract class ImportTestsBase
     private static byte[] PlainJsonLines(params string[] lines) =>
         Encoding.UTF8.GetBytes(string.Join('\n', lines) + "\n");
 
-    private async Task<ImportTableDescription> ImportAndDescribeAsync(ImportTableRequest request)
+    private async Task<ImportTableDescription> ImportAndDescribeAsync(ImportTableRequest request) =>
+        (await ImportWithResponseAndDescribeAsync(request)).Described;
+
+    private async Task<(ImportTableDescription Response, ImportTableDescription Described)> ImportWithResponseAndDescribeAsync(
+        ImportTableRequest request)
     {
         var response = await client.ImportTableAsync(request, TestContext.Current.CancellationToken);
         var described = await client.DescribeImportAsync(new DescribeImportRequest
         {
             ImportArn = response.ImportTableDescription.ImportArn
         }, TestContext.Current.CancellationToken);
-        return described.ImportTableDescription;
+        return (response.ImportTableDescription, described.ImportTableDescription);
     }
 
     private async Task AssertImportedTwoItemsAsync(ImportTableDescription description, string tableName)
@@ -530,6 +534,7 @@ public abstract class ImportTestsBase
     }
 
     // An empty value leaves InputCompressionType unset, which imports as plain JSON lines and reports NONE.
+    // Issue #187: the ImportTable response reports the same value as DescribeImport.
     [Theory]
     [InlineData("GZIP", "00000000.json.gz")]
     [InlineData("ZSTD", "00000000.json.zst")]
@@ -549,9 +554,11 @@ public abstract class ImportTestsBase
         if (compression.Length > 0)
             request.InputCompressionType = new InputCompressionType(compression);
 
-        var description = await ImportAndDescribeAsync(request);
+        var (response, description) = await ImportWithResponseAndDescribeAsync(request);
 
-        Assert.Equal(compression.Length > 0 ? compression : "NONE", description.InputCompressionType);
+        var expected = compression.Length > 0 ? compression : "NONE";
+        Assert.Equal(expected, response.InputCompressionType);
+        Assert.Equal(expected, description.InputCompressionType);
         await AssertImportedTwoItemsAsync(description, tableName);
     }
 
