@@ -4,7 +4,6 @@ using DynamoDbLite.Serialization;
 using DynamoDbLite.SqliteStores;
 using DynamoDbLite.SqliteStores.Models;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Text.Json;
 
 namespace DynamoDbLite;
@@ -49,7 +48,7 @@ public sealed partial class DynamoDbClient
         var s3KeyPrefix = request.S3BucketSource.S3KeyPrefix ?? string.Empty;
         var format = "DYNAMODB_JSON";
         var importArn = ExportHelper.GenerateImportArn(tableName);
-        var startTime = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        var startTime = Timestamp.Now();
 
         // The table is created before the import is recorded: a request whose table exists, or
         // that loses a race to create it, is rejected with ResourceInUseException and, as in real
@@ -86,7 +85,7 @@ public sealed partial class DynamoDbClient
                 InputFormat = InputFormat.DYNAMODB_JSON,
                 InputCompressionType = compression,
                 TableCreationParameters = request.TableCreationParameters,
-                StartTime = DateTime.Parse(startTime, CultureInfo.InvariantCulture)
+                StartTime = Timestamp.Parse(startTime)
             },
             HttpStatusCode = System.Net.HttpStatusCode.OK
         };
@@ -125,7 +124,7 @@ public sealed partial class DynamoDbClient
             // with no data files (an empty-table export) is left to import as 0 items.
             if (!Directory.Exists(Path.Combine(basePath, "AWSDynamoDB")))
             {
-                var failTime = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                var failTime = Timestamp.Now();
                 await store.UpdateImportStatusAsync(
                     importArn, "FAILED", failTime, null, null, null, null,
                     "S3NoSuchBucket", "The specified S3 location does not exist");
@@ -199,7 +198,7 @@ public sealed partial class DynamoDbClient
                 ? ("COMPLETED", null, null)
                 : ("FAILED", "ItemValidationError", fileFailure is null ? ItemValidationMessage : $"{ItemValidationMessage} {fileFailure}");
             await store.UpdateImportStatusAsync(
-                importArn, status, DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                importArn, status, Timestamp.Now(),
                 importedCount, processedCount, processedBytes, errorCount, failureCode, failureMessage);
         }
         catch (Exception ex)
@@ -207,7 +206,7 @@ public sealed partial class DynamoDbClient
             LogImportFailed(ex, importArn);
             try
             {
-                var endTime = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                var endTime = Timestamp.Now();
                 await store.UpdateImportStatusAsync(
                     importArn, "FAILED", endTime,
                     importedCount, processedCount, processedBytes, errorCount, "INTERNAL_ERROR", ex.Message);
@@ -304,8 +303,8 @@ public sealed partial class DynamoDbClient
             TableArn = SqliteStore.TableArn(r.TableName),
             S3BucketSource = new S3BucketSource { S3Bucket = r.S3Bucket, S3KeyPrefix = r.S3KeyPrefix },
             InputFormat = r.InputFormat,
-            StartTime = DateTime.Parse(r.StartTime, CultureInfo.InvariantCulture),
-            EndTime = r.EndTime is not null ? DateTime.Parse(r.EndTime, CultureInfo.InvariantCulture) : null
+            StartTime = Timestamp.Parse(r.StartTime),
+            EndTime = r.EndTime is not null ? Timestamp.Parse(r.EndTime) : null
         }).ToList();
 
         var nextToken = hasMore ? rows[^1].ImportArn : null;
@@ -334,8 +333,8 @@ public sealed partial class DynamoDbClient
             ProcessedItemCount = row.ProcessedCount ?? 0,
             ProcessedSizeBytes = row.ProcessedBytes ?? 0,
             ErrorCount = row.ErrorCount ?? 0,
-            StartTime = DateTime.Parse(row.StartTime, CultureInfo.InvariantCulture),
-            EndTime = row.EndTime is not null ? DateTime.Parse(row.EndTime, CultureInfo.InvariantCulture) : null,
+            StartTime = Timestamp.Parse(row.StartTime),
+            EndTime = row.EndTime is not null ? Timestamp.Parse(row.EndTime) : null,
             FailureCode = row.FailureCode,
             FailureMessage = row.FailureMessage,
             ClientToken = row.ClientToken
