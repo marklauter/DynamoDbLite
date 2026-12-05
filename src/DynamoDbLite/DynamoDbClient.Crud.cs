@@ -367,26 +367,38 @@ public sealed partial class DynamoDbClient
                     _ = result.Remove(attrName);
                     break;
                 case "DELETE" when update.Value.SS is { Count: > 0 }:
-                    if (result.TryGetValue(attrName, out var ssVal) && ssVal.SS is not null)
+                    if (result.TryGetValue(attrName, out var ssVal))
                     {
+                        if (ssVal.SS is not { Count: > 0 })
+                            throw Validation.Error("Type mismatch for attribute to update");
                         foreach (var s in update.Value.SS)
                             _ = ssVal.SS.Remove(s);
+                        if (ssVal.SS.Count == 0)
+                            _ = result.Remove(attrName);
                     }
 
                     break;
                 case "DELETE" when update.Value.NS is { Count: > 0 }:
-                    if (result.TryGetValue(attrName, out var nsVal) && nsVal.NS is not null)
+                    if (result.TryGetValue(attrName, out var nsVal))
                     {
+                        if (nsVal.NS is not { Count: > 0 })
+                            throw Validation.Error("Type mismatch for attribute to update");
                         foreach (var n in update.Value.NS)
                             _ = nsVal.NS.Remove(n);
+                        if (nsVal.NS.Count == 0)
+                            _ = result.Remove(attrName);
                     }
 
                     break;
                 case "DELETE" when update.Value.BS is { Count: > 0 }:
-                    if (result.TryGetValue(attrName, out var bsVal) && bsVal.BS is not null)
+                    if (result.TryGetValue(attrName, out var bsVal))
                     {
+                        if (bsVal.BS is not { Count: > 0 })
+                            throw Validation.Error("Type mismatch for attribute to update");
                         foreach (var b in update.Value.BS)
                             Expressions.ExpressionHelper.BinarySetRemoveAll(bsVal.BS, b);
+                        if (bsVal.BS.Count == 0)
+                            _ = result.Remove(attrName);
                     }
 
                     break;

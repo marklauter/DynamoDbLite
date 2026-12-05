@@ -187,4 +187,20 @@ public sealed class AttributeValueSerializerTests
         Assert.Equal("30", result["age"].N);
         Assert.True(result["active"].BOOL);
     }
+
+    [Fact]
+    public void RoundTrip_StoredListAndMapEmptiedAfterRead_StayTyped()
+    {
+        var stored = AttributeValueSerializer.Deserialize(
+            """{"l":{"L":[{"S":"x"}]},"m":{"M":{"n":{"S":"y"}}}}""");
+
+        stored["l"].L.Clear();
+        stored["m"].M.Clear();
+        var result = AttributeValueSerializer.Deserialize(AttributeValueSerializer.Serialize(stored));
+
+        Assert.Empty(result["l"].L);
+        Assert.Empty(result["m"].M);
+        Assert.NotEqual(true, result["l"].NULL);
+        Assert.NotEqual(true, result["m"].NULL);
+    }
 }
