@@ -2,6 +2,7 @@ using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using DynamoDbLite.SqliteStores;
 using DynamoDbLite.Tests.Fixtures;
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 
@@ -636,6 +637,29 @@ public abstract class ImportTestsBase
         return output.ToArray();
     }
 
+    // GZipStream ends a truncated stream quietly (#192), so a cut whose decompressed prefix ends on
+    // a whole line imports as COMPLETED. Step the cut back until the prefix ends mid-line.
+    private static int MidLineCut(byte[] compressed, string compression)
+    {
+        var cut = compressed.Length / 2;
+        if (compression != "GZIP")
+            return cut;
+
+        while (EndsOnWholeLine(GunzipPrefix(compressed[..cut])))
+            cut--;
+        return cut;
+    }
+
+    private static string GunzipPrefix(byte[] truncated)
+    {
+        using var gzip = new GZipStream(new MemoryStream(truncated), CompressionMode.Decompress);
+        using var reader = new StreamReader(gzip, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    private static bool EndsOnWholeLine(string text) =>
+        text.EndsWith('\n') || text.EndsWith("}}}", StringComparison.Ordinal);
+
     private static byte[] Zstd(byte[] data)
     {
         using var compressor = new ZstdSharp.Compressor();
@@ -798,13 +822,14 @@ public abstract class ImportTestsBase
     [InlineData("ZSTD")]
     public async Task Import_Truncated_Compressed_File_Fails_Naming_Decompression(string compression)
     {
-        // Enough incompressible-ish lines that the truncation lands inside compressed data.
+        // Enough incompressible-ish lines that the truncation lands inside compressed data. A fixed
+        // hash keeps the content, and so the cut, the same on every run.
         var lines = Enumerable.Range(0, 2000)
-            .Select(i => "{\"Item\":{\"PK\":{\"S\":\"pk" + i + "-" + Guid.NewGuid().ToString("N") + "\"}}}")
+            .Select(i => "{\"Item\":{\"PK\":{\"S\":\"pk" + i + "-" + unchecked((uint)i * 2654435761u).ToString("x8", CultureInfo.InvariantCulture) + "\"}}}")
             .ToArray();
         var plain = PlainJsonLines(lines);
         var compressed = compression == "GZIP" ? Gzip(plain) : Zstd(plain);
-        var truncated = compressed[..(compressed.Length / 2)];
+        var truncated = compressed[..MidLineCut(compressed, compression)];
         var tableName = $"Truncated{compression}ImportTable";
         var source = await WriteDataFileAsync(Path.Combine(tempDir, tableName), "00000000.json.cmp", truncated);
         var request = ImportFrom(source, tableName);
