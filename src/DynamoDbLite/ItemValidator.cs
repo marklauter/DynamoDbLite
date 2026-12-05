@@ -20,10 +20,9 @@ internal static class ItemValidator
         IReadOnlyList<IndexDefinition> indexes)
     {
         var keys = ValidateItemExceptIndexKeyTypes(item, keyInfo, indexes);
-        if (FindIndexKeyTypeMismatch(item, keyInfo.AttributeDefinitions, indexes) is { } mismatch)
-            throw Validation.Error(mismatch);
-
-        return keys;
+        return FindIndexKeyTypeMismatch(item, keyInfo.AttributeDefinitions, indexes) is { } mismatch
+            ? throw Validation.Error(mismatch)
+            : keys;
     }
 
     // A transaction cancels on an index key type mismatch instead of rejecting the request, so it
@@ -38,14 +37,12 @@ internal static class ItemValidator
             throw Validation.Error(reason);
 
         ValidateTableKey(item, keyInfo);
-        if (FindEmptyIndexKey(item, indexes) is var (index, key, kind))
-            throw Validation.Error(
-                $"One or more parameter values are not valid. A value specified for a secondary index key is not supported. The AttributeValue for a key attribute cannot contain an empty {kind} value. IndexName: {index}, IndexKey: {key}");
-
-        if (size > MaxItemSizeBytes)
-            throw Validation.Error("Item size has exceeded the maximum allowed size");
-
-        return KeyHelper.ExtractKeys(item, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+        return FindEmptyIndexKey(item, indexes) is var (index, key, kind)
+            ? throw Validation.Error(
+                $"One or more parameter values are not valid. A value specified for a secondary index key is not supported. The AttributeValue for a key attribute cannot contain an empty {kind} value. IndexName: {index}, IndexKey: {key}")
+            : size > MaxItemSizeBytes
+            ? throw Validation.Error("Item size has exceeded the maximum allowed size")
+            : KeyHelper.ExtractKeys(item, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
     }
 
     // The Key of a request that names one item: exactly the table's key attributes. Returns its
@@ -354,10 +351,9 @@ internal static class ItemValidator
                 exponent = -exponent;
         }
 
-        if (i != span.Length)
-            return null;
-
-        return seenNonZero
+        return i != span.Length
+            ? null
+            : seenNonZero
             ? new ParsedNumber(false, isNegative, lastNonZero - leadingZeros + 1, exponent + integerDigits - leadingZeros)
             : new ParsedNumber(true, false, 0, 0);
     }
