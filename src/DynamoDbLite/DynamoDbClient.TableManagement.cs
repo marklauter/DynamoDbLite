@@ -405,6 +405,9 @@ public sealed partial class DynamoDbClient
         if (!HasUpdate(request))
             throw new AmazonDynamoDBException("Nothing to update") { ErrorCode = "ValidationException" };
 
+        if (request.GlobalSecondaryIndexUpdates?.Exists(static u => u.Create is null && u.Update is null && u.Delete is null) == true)
+            throw new AmazonDynamoDBException("Update global secondary index action is null") { ErrorCode = "ValidationException" };
+
         if (request.GlobalSecondaryIndexUpdates is { Count: > 0 })
         {
             var tableKeyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)!;

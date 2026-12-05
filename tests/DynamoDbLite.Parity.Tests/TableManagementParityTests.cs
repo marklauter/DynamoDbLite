@@ -212,6 +212,62 @@ public sealed class TableManagementParityTests(DynamoDbFixture fixture)
 
     [Theory]
     [BackendData]
+    public async Task UpdateTableAsync_with_only_empty_update_lists_throws_ValidationException(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var tableName = TestTables.UniqueName("upd_lists");
+        await TestTables.CreateAndWaitAsync(client, TestTables.HashKeyString(tableName), ct);
+
+        UpdateTableRequest[] requests =
+        [
+            new() { TableName = tableName, GlobalSecondaryIndexUpdates = [] },
+            new() { TableName = tableName, ReplicaUpdates = [] },
+            new() { TableName = tableName, GlobalTableWitnessUpdates = [] },
+            new() { TableName = tableName, VectorIndexUpdates = [] },
+        ];
+
+        foreach (var request in requests)
+        {
+            var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() => client.UpdateTableAsync(request, ct));
+            Assert.Equal("ValidationException", ex.ErrorCode);
+            Assert.Equal("Nothing to update", ex.Message);
+        }
+    }
+
+    [Theory]
+    [BackendData]
+    public async Task UpdateTableAsync_GSI_update_without_action_throws_ValidationException(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var tableName = TestTables.UniqueName("upd_noact");
+        await TestTables.CreateAndWaitAsync(client, TestTables.HashKeyString(tableName), ct);
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(new UpdateTableRequest
+            {
+                TableName = tableName,
+                GlobalSecondaryIndexUpdates = [new GlobalSecondaryIndexUpdate()],
+            }, ct));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Equal("Update global secondary index action is null", ex.Message);
+    }
+
+    [Theory]
+    [BackendData]
+    public async Task UpdateTableAsync_with_nothing_to_update_on_missing_table_throws_ResourceNotFound(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+
+        _ = await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
+            client.UpdateTableAsync(new UpdateTableRequest { TableName = TestTables.UniqueName("upd_missing") }, ct));
+    }
+
+    [Theory]
+    [BackendData]
     public async Task UpdateTableAsync_with_only_DeletionProtectionEnabled_is_accepted(ParityBackend backend)
     {
         var ct = TestContext.Current.CancellationToken;

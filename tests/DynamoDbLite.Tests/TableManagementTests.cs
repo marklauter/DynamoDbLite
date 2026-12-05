@@ -443,6 +443,25 @@ public sealed class TableManagementTests
     [Theory]
     [InlineData(StoreType.DdbLiteFile)]
     [InlineData(StoreType.DdbLite)]
+    public async Task UpdateTableAsync_GSI_update_without_action_throws_ValidationException(StoreType st)
+    {
+        var client = Client(st);
+        _ = await CreateSimpleTableAsync(client, "NoAction");
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(new UpdateTableRequest
+            {
+                TableName = "NoAction",
+                GlobalSecondaryIndexUpdates = [new GlobalSecondaryIndexUpdate()],
+            }, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Equal("Update global secondary index action is null", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
     public async Task UpdateTableAsync_nothing_to_update_on_missing_table_throws_ResourceNotFound(StoreType st)
     {
         var client = Client(st);
