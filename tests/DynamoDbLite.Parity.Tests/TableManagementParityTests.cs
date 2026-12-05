@@ -28,6 +28,51 @@ public sealed class TableManagementParityTests(DynamoDbFixture fixture)
 
     [Theory]
     [BackendData]
+    public async Task DescribeTableAsync_provisioned_table_reports_throughput_without_change_history(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var tableName = TestTables.UniqueName("pt_prov");
+        var request = TestTables.HashKeyString(tableName);
+        request.BillingMode = BillingMode.PROVISIONED;
+        request.ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5, WriteCapacityUnits = 7 };
+        await TestTables.CreateAndWaitAsync(client, request, ct);
+
+        var throughput = (await client.DescribeTableAsync(tableName, ct)).Table.ProvisionedThroughput;
+
+        Assert.Equal(5L, throughput.ReadCapacityUnits);
+        Assert.Equal(7L, throughput.WriteCapacityUnits);
+        Assert.Equal(0L, throughput.NumberOfDecreasesToday);
+        AssertNoThroughputChange(throughput);
+    }
+
+    [Theory]
+    [BackendData]
+    public async Task DescribeTableAsync_on_demand_table_reports_zero_throughput(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var tableName = TestTables.UniqueName("pt_ppr");
+        await TestTables.CreateAndWaitAsync(client, TestTables.HashKeyString(tableName), ct);
+
+        var throughput = (await client.DescribeTableAsync(tableName, ct)).Table.ProvisionedThroughput;
+
+        Assert.Equal(0L, throughput.ReadCapacityUnits);
+        Assert.Equal(0L, throughput.WriteCapacityUnits);
+        Assert.Equal(0L, throughput.NumberOfDecreasesToday);
+        AssertNoThroughputChange(throughput);
+    }
+
+    // AWS omits LastIncrease/LastDecreaseDateTime until throughput changes;
+    // DynamoDB Local always reports the Unix epoch. Neither reports a change that never happened.
+    private static void AssertNoThroughputChange(ProvisionedThroughputDescription throughput)
+    {
+        Assert.True(throughput.LastIncreaseDateTime is null || throughput.LastIncreaseDateTime == DateTime.UnixEpoch);
+        Assert.True(throughput.LastDecreaseDateTime is null || throughput.LastDecreaseDateTime == DateTime.UnixEpoch);
+    }
+
+    [Theory]
+    [BackendData]
     public async Task ListTablesAsync_pagination_with_ExclusiveStartTableName(ParityBackend backend)
     {
         var ct = TestContext.Current.CancellationToken;

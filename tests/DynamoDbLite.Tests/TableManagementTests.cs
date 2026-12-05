@@ -317,6 +317,50 @@ public sealed class TableManagementTests
 #pragma warning restore IDISP016, IDISP017
     }
 
+    // ── ProvisionedThroughputDescription ────────────────────────────────
+
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile, 10L, 20L, 10L, 20L)]
+    [InlineData(StoreType.DdbLite, 10L, 20L, 10L, 20L)]
+    [InlineData(StoreType.DdbLiteFile, null, null, 0L, 0L)]
+    [InlineData(StoreType.DdbLite, null, null, 0L, 0L)]
+    public async Task TableDescription_unchanged_throughput_omits_change_dates(
+        StoreType st, long? rcu, long? wcu, long expectedRcu, long expectedWcu)
+    {
+        var client = Client(st);
+        var ct = TestContext.Current.CancellationToken;
+        var request = new CreateTableRequest
+        {
+            TableName = "Unchanged",
+            KeySchema = [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
+            AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }]
+        };
+        if (rcu is not null)
+            request.ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = rcu, WriteCapacityUnits = wcu };
+        else
+            request.BillingMode = BillingMode.PAY_PER_REQUEST;
+
+        var created = await client.CreateTableAsync(request, ct);
+        var described = await client.DescribeTableAsync("Unchanged", ct);
+        var updated = await client.UpdateTableAsync(new UpdateTableRequest { TableName = "Unchanged" }, ct);
+        var deleted = await client.DeleteTableAsync("Unchanged", ct);
+
+        foreach (var throughput in new[]
+        {
+            created.TableDescription.ProvisionedThroughput,
+            described.Table.ProvisionedThroughput,
+            updated.TableDescription.ProvisionedThroughput,
+            deleted.TableDescription.ProvisionedThroughput,
+        })
+        {
+            Assert.Null(throughput.LastIncreaseDateTime);
+            Assert.Null(throughput.LastDecreaseDateTime);
+            Assert.Equal(0L, throughput.NumberOfDecreasesToday);
+            Assert.Equal(expectedRcu, throughput.ReadCapacityUnits);
+            Assert.Equal(expectedWcu, throughput.WriteCapacityUnits);
+        }
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────
 
     private static Task<CreateTableResponse> CreateSimpleTableAsync(DynamoDbClient client, string tableName) =>
