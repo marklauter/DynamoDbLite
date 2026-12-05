@@ -138,9 +138,10 @@ public sealed partial class DynamoDbClient
                         importedCount++;
                     }
 
-                    // Real DynamoDB reports the size of the source data it processed, uncompressed:
-                    // the bytes of each object as decompressed, not the characters of its lines.
-                    processedBytes += ImportDataFile.BytesRead(reader);
+                    // Real DynamoDB reports the size of the source data it processed, uncompressed.
+                    // The reader's base stream counts the decompressed bytes read: read to the end,
+                    // the whole object, newlines and blank lines included.
+                    processedBytes += reader.BaseStream.Position;
                 }
                 // A file that fails to read names the file and the compression, rather than
                 // surfacing as a bare JSON parse error or codec message.

@@ -2,11 +2,12 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace DynamoDbLite;
 
-// A read-only pass-through that counts the bytes read from the stream it wraps and owns.
+// A read-only pass-through over a stream it owns. Position reports the bytes read through it, so
+// over a decompressor it counts uncompressed bytes.
 internal sealed class ByteCountingStream(Stream inner)
     : Stream
 {
-    internal long BytesRead { get; private set; }
+    private long bytesRead;
 
     public override bool CanRead => true;
     public override bool CanSeek => false;
@@ -15,7 +16,7 @@ internal sealed class ByteCountingStream(Stream inner)
 
     public override long Position
     {
-        get => throw new NotSupportedException();
+        get => bytesRead;
         set => throw new NotSupportedException();
     }
 
@@ -25,8 +26,8 @@ internal sealed class ByteCountingStream(Stream inner)
     public override int Read(Span<byte> buffer) =>
         Count(inner.Read(buffer));
 
-    public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-        Count(await inner.ReadAsync(buffer.AsMemory(offset, count), cancellationToken));
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
         Count(await inner.ReadAsync(buffer, cancellationToken));
@@ -46,7 +47,7 @@ internal sealed class ByteCountingStream(Stream inner)
 
     private int Count(int read)
     {
-        BytesRead += read;
+        bytesRead += read;
         return read;
     }
 }

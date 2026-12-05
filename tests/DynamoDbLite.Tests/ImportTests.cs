@@ -529,6 +529,13 @@ public abstract class ImportTestsBase
         return compressor.Wrap(data).ToArray();
     }
 
+    private static byte[] Compress(string compression, byte[] plain) => compression switch
+    {
+        "GZIP" => Gzip(plain),
+        "ZSTD" => Zstd(plain),
+        _ => plain,
+    };
+
     // An empty value leaves InputCompressionType unset, which imports as plain JSON lines and reports NONE.
     [Theory]
     [InlineData("GZIP", "00000000.json.gz")]
@@ -568,16 +575,10 @@ public abstract class ImportTestsBase
             string.Empty,
             """{"Item":{"PK":{"S":"pk2"}}}""");
         var second = PlainJsonLines("""{"Item":{"PK":{"S":"pk3"},"Name":{"S":"日本語"}}}""");
-        byte[] Encode(byte[] plain) => compression switch
-        {
-            "GZIP" => Gzip(plain),
-            "ZSTD" => Zstd(plain),
-            _ => plain,
-        };
         var tableName = $"ProcessedBytes{compression}ImportTable";
         var root = Path.Combine(tempDir, tableName);
-        _ = await WriteDataFileAsync(root, "00000000.json.cmp", Encode(first));
-        var source = await WriteDataFileAsync(root, "00000001.json.cmp", Encode(second));
+        _ = await WriteDataFileAsync(root, "00000000.json.cmp", Compress(compression, first));
+        var source = await WriteDataFileAsync(root, "00000001.json.cmp", Compress(compression, second));
         var request = ImportFrom(source, tableName);
         request.InputCompressionType = new InputCompressionType(compression);
 

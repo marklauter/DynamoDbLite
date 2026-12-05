@@ -40,11 +40,6 @@ internal static class ImportDataFile
         return new StreamReader(new ByteCountingStream(stream), bufferSize: ReaderBufferSize);
     }
 
-    // The source bytes a reader from OpenReader has consumed, after decompression. Read to the
-    // end, this is the file's uncompressed size, newlines and blank lines included.
-    internal static long BytesRead(StreamReader reader) =>
-        ((ByteCountingStream)reader.BaseStream).BytesRead;
-
     // Rewrites a read or parse failure so it names the file and the declared compression, or
     // returns null for failures that are not about reading the file (e.g. item validation).
     //   - The codec rejected the bytes: the file is not in the declared compression, or is
