@@ -32,9 +32,7 @@ public sealed partial class DynamoDbClient
 
         var (gsiDefs, lsiDefs) = ValidateTableDefinition(request);
 
-        if (await store.TableExistsAsync(request.TableName, cancellationToken))
-            throw new ResourceInUseException($"Table already exists: {request.TableName}");
-
+        // Throws ResourceInUseException when the table exists.
         await store.CreateTableAsync(
             request.TableName,
             request.KeySchema,

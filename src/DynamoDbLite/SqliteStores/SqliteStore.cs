@@ -278,9 +278,7 @@ internal abstract class SqliteStore
         return rows.AsList();
     }
 
-    // Overridable so a test can reproduce a lost create race: another caller creating the table
-    // between the existence check and the create.
-    internal virtual async Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default)
+    internal async Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default)
     {
         using var connection = await OpenConnectionAsync(cancellationToken);
         return await connection.ExecuteScalarAsync<int>(
@@ -318,7 +316,7 @@ internal abstract class SqliteStore
         using var connection = await OpenConnectionAsync(cancellationToken);
         using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
-        // A caller that loses a create race passes the existence check and then hits the key.
+        // The key decides whether the table exists, so a create race has one winner.
         try
         {
             _ = await connection.ExecuteAsync("""
@@ -1670,14 +1668,6 @@ internal abstract class SqliteStore
             VALUES (@importArn, @tableName, @format, @compression, @bucket, @prefix, @tableCreationJson, @startTime, @clientToken)
             """,
             new { importArn, tableName, format, compression, bucket, prefix, tableCreationJson, startTime, clientToken });
-    }
-
-    internal async Task DeleteImportRecordAsync(string importArn, CancellationToken cancellationToken = default)
-    {
-        using var connection = await OpenConnectionAsync(cancellationToken);
-        _ = await connection.ExecuteAsync(
-            "DELETE FROM imports WHERE import_arn = @importArn",
-            new { importArn });
     }
 
     internal async Task UpdateImportStatusAsync(

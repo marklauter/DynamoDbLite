@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using DynamoDbLite.SqliteStores;
 using DynamoDbLite.Tests.Fixtures;
 using System.IO.Compression;
 using System.Text;
@@ -433,7 +434,7 @@ public abstract class ImportTestsBase
 
     // Writes an export layout the importer will find: <root>/AWSDynamoDB/<id>/data/data.json,
     // one JSON object per line.
-    private static Task<string> WriteExportLayoutAsync(string root, params string[] lines) =>
+    internal static Task<string> WriteExportLayoutAsync(string root, params string[] lines) =>
         WriteDataFileAsync(root, "data.json", PlainJsonLines(lines));
 
     // Writes one data file with raw bytes under <root>/AWSDynamoDB/<id>/data/<fileName>.
@@ -474,7 +475,7 @@ public abstract class ImportTestsBase
         Assert.Equal(2, scan.Count);
     }
 
-    private static ImportTableRequest ImportFrom(string source, string tableName) =>
+    internal static ImportTableRequest ImportFrom(string source, string tableName) =>
         new()
         {
             S3BucketSource = new S3BucketSource { S3Bucket = source },
@@ -547,8 +548,21 @@ public abstract class ImportTestsBase
         Assert.Contains(skipped, static e => e.Message.Contains("line 3", StringComparison.Ordinal));
     }
 
-    // Issue #195: two imports racing to create the same table both pass the existence check; the
-    // loser is rejected with ResourceInUseException and, as in real DynamoDB, leaves no import.
+    // Issue #195: a request whose table exists is rejected with ResourceInUseException and, as in
+    // real DynamoDB, leaves no import behind.
+    [Fact]
+    public async Task Import_With_Existing_Table_Records_No_Import()
+    {
+        _ = await Assert.ThrowsAsync<ResourceInUseException>(() =>
+            client.ImportTableAsync(ImportFrom(tempDir, SourceTable), TestContext.Current.CancellationToken));
+
+        var imports = await client.ListImportsAsync(
+            new ListImportsRequest { TableArn = SourceTableArn }, TestContext.Current.CancellationToken);
+        Assert.Empty(imports.ImportSummaryList);
+    }
+
+    // Issue #195: imports racing to create the same new table get one winner; each loser is
+    // rejected with ResourceInUseException and leaves no import.
     [Fact]
     public async Task Concurrent_Imports_Of_Same_Table_Leave_One_Import()
     {
@@ -573,7 +587,7 @@ public abstract class ImportTestsBase
         Assert.All(attempts.OfType<Exception>(), static ex => Assert.IsType<ResourceInUseException>(ex));
         var imports = await client.ListImportsAsync(new ListImportsRequest
         {
-            TableArn = $"arn:aws:dynamodb:local:000000000000:table/{tableName}"
+            TableArn = SqliteStore.TableArn(tableName)
         }, TestContext.Current.CancellationToken);
         _ = Assert.Single(imports.ImportSummaryList);
     }
@@ -905,7 +919,7 @@ public abstract class ImportTestsBase
 
         var imports = await client.ListImportsAsync(new ListImportsRequest
         {
-            TableArn = $"arn:aws:dynamodb:local:000000000000:table/{tableName}"
+            TableArn = SqliteStore.TableArn(tableName)
         }, TestContext.Current.CancellationToken);
         Assert.Empty(imports.ImportSummaryList);
         Assert.False(await TableExistsAsync(tableName));

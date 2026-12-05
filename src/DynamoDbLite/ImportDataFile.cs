@@ -43,9 +43,9 @@ internal static class ImportDataFile
     // that is not about the codec: the file is not in the declared compression, or is corrupt or
     // cut off. ZstdSharp reports a truncated frame as EndOfStreamException; GZipStream ends
     // quietly on a truncated member, so a cut-off GZIP file ends in an incomplete final line.
-    internal static string? ExplainReadFailure(string filePath, string compression, Exception ex) =>
+    internal static string? ExplainReadFailure(string fileName, string compression, Exception ex) =>
         compression != None && ex is InvalidDataException or ZstdException or EndOfStreamException
-            ? $"Data file '{Path.GetFileName(filePath)}' could not be decompressed as {compression}: {ex.Message}"
+            ? $"Data file '{fileName}' could not be decompressed as {compression}: {ex.Message}"
             : null;
 
     // Explains a file declared NONE that starts with a GZIP or ZSTD signature: the caller left
