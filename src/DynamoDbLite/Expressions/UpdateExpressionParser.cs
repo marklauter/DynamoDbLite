@@ -123,13 +123,41 @@ internal static class UpdateExpressionParser
         from actions in DeleteActionParser.ManyDelimitedBy(Token.EqualTo(DynamoDbToken.Comma))
         select (IReadOnlyList<DeleteAction>)actions;
 
-    private static readonly TokenListParser<DynamoDbToken, UpdateExpression> Root =
-        from sets in SetClause.OptionalOrDefault([])
-        from removes in RemoveClause.OptionalOrDefault([])
-        from adds in AddClause.OptionalOrDefault([])
-        from deletes in DeleteClause.OptionalOrDefault([])
-        select new UpdateExpression(sets, removes, adds, deletes);
+    // DynamoDB accepts the clauses in any order, each at most once.
+    private static readonly TokenListParser<DynamoDbToken, (string Name, object Actions)> Clause =
+        SetClause.Select(static a => ("SET", (object)a))
+            .Or(RemoveClause.Select(static a => ("REMOVE", (object)a)))
+            .Or(AddClause.Select(static a => ("ADD", (object)a)))
+            .Or(DeleteClause.Select(static a => ("DELETE", (object)a)));
 
-    internal static UpdateExpression Parse(string expression) =>
-        ExpressionHelper.Parse(Root, expression, "UpdateExpression");
+    private static readonly TokenListParser<DynamoDbToken, (string Name, object Actions)[]> Root =
+        Clause.Many().AtEnd();
+
+    internal static UpdateExpression Parse(string expression)
+    {
+        var clauses = ExpressionHelper.Parse(Root, expression, "UpdateExpression");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (name, _) in clauses)
+        {
+            if (!seen.Add(name))
+                throw Validation.Error($"Invalid UpdateExpression: The \"{name}\" section can only be used once in an update expression;");
+        }
+
+        return new UpdateExpression(
+            Actions<SetAction>(clauses, "SET"),
+            Actions<RemoveAction>(clauses, "REMOVE"),
+            Actions<AddAction>(clauses, "ADD"),
+            Actions<DeleteAction>(clauses, "DELETE"));
+    }
+
+    private static IReadOnlyList<T> Actions<T>((string Name, object Actions)[] clauses, string name)
+    {
+        foreach (var clause in clauses)
+        {
+            if (clause.Name == name)
+                return (IReadOnlyList<T>)clause.Actions;
+        }
+
+        return [];
+    }
 }
