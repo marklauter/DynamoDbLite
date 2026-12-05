@@ -6,6 +6,44 @@ namespace DynamoDbLite.Tests.Expressions;
 
 public sealed class UpdateExpressionTests
 {
+    // ── Clause order ───────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("DELETE s :v REMOVE x")]
+    [InlineData("REMOVE x DELETE s :v")]
+    [InlineData("ADD n :one REMOVE x SET y = :y DELETE s :v")]
+    public void Clauses_InAnyOrder_AllApply(string expression)
+    {
+        var item = new Dictionary<string, AttributeValue>
+        {
+            ["s"] = new() { SS = ["a", "b"] },
+            ["x"] = new() { S = "gone" },
+            ["n"] = new() { N = "1" },
+        };
+        var ast = UpdateExpressionParser.Parse(expression);
+        var (result, _) = UpdateExpressionEvaluator.Apply(
+            ast, item, null,
+            new Dictionary<string, AttributeValue>
+            {
+                [":v"] = new() { SS = ["a"] },
+                [":one"] = new() { N = "1" },
+                [":y"] = new() { S = "set" },
+            });
+
+        Assert.Equal(["b"], result["s"].SS);
+        Assert.False(result.ContainsKey("x"));
+    }
+
+    [Theory]
+    [InlineData("REMOVE x REMOVE s", "REMOVE")]
+    [InlineData("SET a = :v DELETE s :v SET b = :v", "SET")]
+    public void Clause_Repeated_Throws(string expression, string clause)
+    {
+        var ex = Assert.Throws<AmazonDynamoDBException>(() => UpdateExpressionParser.Parse(expression));
+
+        Assert.Equal($"Invalid UpdateExpression: The \"{clause}\" section can only be used once in an update expression;", ex.Message);
+    }
+
     // ── SET ─────────────────────────────────────────────────────────────
 
     [Fact]
