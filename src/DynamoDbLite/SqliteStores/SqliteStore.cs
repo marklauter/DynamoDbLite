@@ -671,15 +671,15 @@ internal abstract class SqliteStore
             TableStatus = row.Status,
             KeySchema = keySchema,
             AttributeDefinitions = attributeDefinitions,
-            ProvisionedThroughput = throughput is not null
-                ? new ProvisionedThroughputDescription
-                {
-                    ReadCapacityUnits = throughput.ReadCapacityUnits,
-                    WriteCapacityUnits = throughput.WriteCapacityUnits,
-                    LastIncreaseDateTime = createdAt,
-                    LastDecreaseDateTime = createdAt
-                }
-                : new ProvisionedThroughputDescription(),
+            // UpdateTable ignores ProvisionedThroughput, so it never changes and AWS omits LastIncrease/LastDecreaseDateTime.
+            ProvisionedThroughput = new ProvisionedThroughputDescription
+            {
+                ReadCapacityUnits = throughput?.ReadCapacityUnits ?? 0,
+                WriteCapacityUnits = throughput?.WriteCapacityUnits ?? 0,
+#pragma warning disable DynamoDB1003 // the SDK model says minimum 1, but AWS returns 0
+                NumberOfDecreasesToday = 0
+#pragma warning restore DynamoDB1003
+            },
             CreationDateTime = createdAt,
             ItemCount = itemCount,
             TableSizeBytes = tableSizeBytes,
