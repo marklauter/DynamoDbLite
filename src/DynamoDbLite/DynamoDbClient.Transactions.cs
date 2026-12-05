@@ -63,9 +63,13 @@ public sealed partial class DynamoDbClient
 
             if (!metadataByTable.TryGetValue(extracted.TableName, out var metadata))
             {
-                metadata = store.GetBatchWriteMetadata(extracted.TableName)
+                var tableKeyInfo = await store.GetKeySchemaAsync(extracted.TableName, cancellationToken)
                     ?? throw new ResourceNotFoundException(
                         $"Requested resource not found: Table: {extracted.TableName} not found");
+                metadata = new TableMetadata(
+                    tableKeyInfo,
+                    await store.GetTtlAttributeNameAsync(extracted.TableName, cancellationToken),
+                    await store.GetIndexDefinitionsAsync(extracted.TableName, cancellationToken));
                 metadataByTable[extracted.TableName] = metadata;
             }
 

@@ -83,6 +83,24 @@ internal static class ItemValidator
         }
     }
 
+    // The values of the legacy UpdateItem AttributeUpdates parameter.
+    internal static void ValidateAttributeUpdates(Dictionary<string, AttributeValueUpdate>? updates)
+    {
+        if (updates is null)
+            return;
+
+        foreach (var update in updates.Values)
+        {
+            if (update.Value is null)
+                continue;
+
+            string? reason = null;
+            _ = Measure(update.Value, ref reason);
+            if (reason is not null)
+                throw Validation.Error(reason);
+        }
+    }
+
     // The item an update produces; its values were validated as request input.
     internal static void ValidateUpdatedItem(
         Dictionary<string, AttributeValue> item,
@@ -235,6 +253,11 @@ internal static class ItemValidator
                 foreach (var (name, element) in value.M)
                     size += 1 + Encoding.UTF8.GetByteCount(name) + Measure(element, ref reason);
                 return size;
+            case "NULL" when value.NULL is not true:
+                reason ??= value.NULL is false
+                    ? "One or more parameter values were invalid: Null attribute value types must have the value of true"
+                    : "Supplied AttributeValue is empty, must contain exactly one of the supported datatypes";
+                return 1;
             default:
                 return 1;
         }

@@ -119,6 +119,40 @@ public sealed class MetadataCacheTests
     }
 
     [Fact]
+    public async Task TransactWrite_SeesTtlEnabledByAnotherClient()
+    {
+        var dataSource = $"Data Source=MetaCache_{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        using var writer = new DynamoDbClient(new DynamoDbLiteOptions(dataSource));
+        using var other = new DynamoDbClient(new DynamoDbLiteOptions(dataSource));
+        var ct = TestContext.Current.CancellationToken;
+        await CreateTableAsync(writer, ct);
+
+        await TransactPutAsync(writer, new() { ["PK"] = S("warm"), ["SK"] = S("s") }, ct);
+
+        _ = await other.UpdateTimeToLiveAsync(new UpdateTimeToLiveRequest
+        {
+            TableName = Table,
+            TimeToLiveSpecification = new TimeToLiveSpecification { Enabled = true, AttributeName = "ttl" }
+        }, ct);
+
+        await TransactPutAsync(writer, new() { ["PK"] = S("expired"), ["SK"] = S("s"), ["ttl"] = new() { N = "1" } }, ct);
+
+        var response = await writer.GetItemAsync(new GetItemRequest
+        {
+            TableName = Table,
+            Key = new() { ["PK"] = S("expired"), ["SK"] = S("s") }
+        }, ct);
+
+        Assert.False(response.IsItemSet);
+    }
+
+    private static async Task TransactPutAsync(DynamoDbClient client, Dictionary<string, AttributeValue> item, CancellationToken ct)
+        => _ = await client.TransactWriteItemsAsync(new TransactWriteItemsRequest
+        {
+            TransactItems = [new TransactWriteItem { Put = new Put { TableName = Table, Item = item } }]
+        }, ct);
+
+    [Fact]
     public async Task BatchWrite_ToMissingTable_DoesNotNegativeCache()
     {
         using var client = NewClient();

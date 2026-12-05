@@ -16,11 +16,12 @@ public sealed partial class DynamoDbClient
         _ = Validation.TableName(request.TableName);
 
         ValidateScanSegmentation(request);
-        ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
 
         // Support legacy ScanFilter by converting to FilterExpression
         if (string.IsNullOrEmpty(request.FilterExpression) && request.ScanFilter is { Count: > 0 })
             ConvertScanFilterToExpression(request);
+
+        ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
 
         var nowEpoch = SqliteStore.NowEpoch();
 

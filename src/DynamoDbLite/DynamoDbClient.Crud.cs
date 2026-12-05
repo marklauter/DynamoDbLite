@@ -206,6 +206,7 @@ public sealed partial class DynamoDbClient
         _ = Validation.TableName(request.TableName);
         _ = Validation.Required(request.Key, "key");
         ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
+        ItemValidator.ValidateAttributeUpdates(request.AttributeUpdates);
 
         var nowEpoch = SqliteStore.NowEpoch();
 

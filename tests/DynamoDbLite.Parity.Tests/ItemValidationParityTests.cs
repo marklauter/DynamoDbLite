@@ -52,7 +52,7 @@ public sealed class ItemValidationParityTests(DynamoDbFixture fixture)
         var data = new TheoryData<ParityBackend, string>();
         foreach (var backend in Enum.GetValues<ParityBackend>())
         {
-            foreach (var name in new[] { "MalformedNumberKey", "MalformedNumber", "NumberOverflow", "NumberUnderflow", "EmptyKey", "EmptyIndexKey", "EmptyStringSet", "EmptyNumberSet", "Oversized" })
+            foreach (var name in new[] { "MalformedNumberKey", "MalformedNumber", "NumberOverflow", "NumberUnderflow", "EmptyKey", "EmptyIndexKey", "EmptyStringSet", "EmptyNumberSet", "EmptyValue", "NullFalse", "Oversized" })
                 data.Add(backend, name);
         }
 
@@ -71,6 +71,8 @@ public sealed class ItemValidationParityTests(DynamoDbFixture fixture)
             "One or more parameter values are not valid. A value specified for a secondary index key is not supported. The AttributeValue for a key attribute cannot contain an empty string value. IndexName: GsiIndex, IndexKey: GK"),
         "EmptyStringSet" => (Item("1", ("s", new() { SS = [] })), "One or more parameter values were invalid: An string set  may not be empty"),
         "EmptyNumberSet" => (Item("1", ("s", new() { NS = [] })), "One or more parameter values were invalid: An number set  may not be empty"),
+        "EmptyValue" => (Item("1", ("v", new() { L = [new()] })), "Supplied AttributeValue is empty, must contain exactly one of the supported datatypes"),
+        "NullFalse" => (Item("1", ("v", new() { NULL = false })), "One or more parameter values were invalid: Null attribute value types must have the value of true"),
         "Oversized" => (Item("1", ("f", new() { S = new string('x', 409592) })), "Item size has exceeded the maximum allowed size"),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, null),
     };
@@ -225,6 +227,19 @@ public sealed class ItemValidationParityTests(DynamoDbFixture fixture)
         Assert.Equal(
             "Item size to update has exceeded the maximum allowed size",
             await RejectedMessageAsync(() => Update(key, "SET a = :v", new() { S = new string('x', 409600) })));
+
+        Task LegacyUpdate(AttributeValue value) =>
+            client.UpdateItemAsync(new UpdateItemRequest
+            {
+                TableName = tableName,
+                Key = key,
+                AttributeUpdates = new() { ["a"] = new AttributeValueUpdate { Action = AttributeAction.PUT, Value = value } },
+            }, ct);
+
+        Assert.Equal(NotANumber, await RejectedMessageAsync(() => LegacyUpdate(new() { N = "abc" })));
+        Assert.Equal(
+            "One or more parameter values were invalid: An string set  may not be empty",
+            await RejectedMessageAsync(() => LegacyUpdate(new() { SS = [] })));
     }
 
     [Theory]

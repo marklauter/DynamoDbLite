@@ -352,6 +352,46 @@ public sealed class ItemValidationTests
             "One or more parameter values are not valid. The update expression attempted to update a secondary index key to a value that is not supported. The AttributeValue for a key attribute cannot contain an empty string value.");
 
     [Theory]
+    [InlineData(StoreType.DdbLite, "N", NotANumber)]
+    [InlineData(StoreType.DdbLiteFile, "N", NotANumber)]
+    [InlineData(StoreType.DdbLite, "SS", "One or more parameter values were invalid: An string set  may not be empty")]
+    [InlineData(StoreType.DdbLiteFile, "SS", "One or more parameter values were invalid: An string set  may not be empty")]
+    [InlineData(StoreType.DdbLite, "", "Supplied AttributeValue is empty, must contain exactly one of the supported datatypes")]
+    [InlineData(StoreType.DdbLiteFile, "", "Supplied AttributeValue is empty, must contain exactly one of the supported datatypes")]
+    public async Task UpdateItem_Invalid_AttributeUpdates_Value_Throws_ValidationException(StoreType st, string type, string expectedMessage)
+    {
+        var value = type switch
+        {
+            "N" => new AttributeValue { N = "abc" },
+            "SS" => new AttributeValue { SS = [] },
+            _ => new AttributeValue(),
+        };
+
+        _ = await AssertValidationAsync(() => Client(st).UpdateItemAsync(new UpdateItemRequest
+        {
+            TableName = TestTableName,
+            Key = Key(),
+            AttributeUpdates = new() { ["a"] = new AttributeValueUpdate { Action = AttributeAction.PUT, Value = value } },
+        }, TestContext.Current.CancellationToken), expectedMessage);
+        Assert.Equal(0, await CountAsync(Client(st)));
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLite, false, "Supplied AttributeValue is empty, must contain exactly one of the supported datatypes")]
+    [InlineData(StoreType.DdbLiteFile, false, "Supplied AttributeValue is empty, must contain exactly one of the supported datatypes")]
+    [InlineData(StoreType.DdbLite, true, "One or more parameter values were invalid: Null attribute value types must have the value of true")]
+    [InlineData(StoreType.DdbLiteFile, true, "One or more parameter values were invalid: Null attribute value types must have the value of true")]
+    public async Task PutItem_Empty_AttributeValue_Throws_ValidationException(StoreType st, bool nullFalse, string expectedMessage)
+    {
+        var value = nullFalse ? new AttributeValue { NULL = false } : new AttributeValue();
+
+        _ = await AssertValidationAsync(
+            () => PutAsync(Client(st), Item("1", ("x", new AttributeValue { L = [value] }))),
+            expectedMessage);
+        Assert.Equal(0, await CountAsync(Client(st)));
+    }
+
+    [Theory]
     [InlineData(StoreType.DdbLite, "SS", "One or more parameter values were invalid: An string set  may not be empty")]
     [InlineData(StoreType.DdbLiteFile, "SS", "One or more parameter values were invalid: An string set  may not be empty")]
     [InlineData(StoreType.DdbLite, "NS", "One or more parameter values were invalid: An number set  may not be empty")]
