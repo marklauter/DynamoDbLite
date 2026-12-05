@@ -74,10 +74,10 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         var description = await store.GetTableDescriptionAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         await store.DeleteTableAsync(request.TableName, cancellationToken);
 
@@ -103,10 +103,10 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         var description = await store.GetTableDescriptionAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         return new DescribeTableResponse
         {
@@ -387,7 +387,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         var description = await store.GetTableDescriptionAsync(tableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {tableName} not found");
+            ?? throw Validation.TableNotFound(tableName);
 
         return new UpdateTableResponse
         {
@@ -403,10 +403,10 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         var description = await store.GetTableDescriptionAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         if (request.GlobalSecondaryIndexUpdates is { Count: > 0 })
         {

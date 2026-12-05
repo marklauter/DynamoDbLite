@@ -20,7 +20,7 @@ public sealed partial class DynamoDbClient
         var tableName = SqliteStore.ExtractTableNameFromArn(request.TableArn);
 
         if (!await store.TableExistsAsync(tableName, cancellationToken))
-            throw new ResourceNotFoundException($"Requested resource not found: Table: {tableName} not found");
+            throw Validation.TableNotFound(tableName);
 
         if (request.ExportFormat is not null
             && request.ExportFormat != ExportFormat.DYNAMODB_JSON)

@@ -15,10 +15,10 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         if (!await store.TableExistsAsync(request.TableName, cancellationToken))
-            throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            throw Validation.TableNotFound(request.TableName);
 
         var ttlAttr = await store.GetTtlAttributeNameAsync(request.TableName, cancellationToken);
 
@@ -39,10 +39,10 @@ public sealed partial class DynamoDbClient
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
         _ = Validation.Required(request.TimeToLiveSpecification, "timeToLiveSpecification");
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         if (!await store.TableExistsAsync(request.TableName, cancellationToken))
-            throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            throw Validation.TableNotFound(request.TableName);
 
         var currentAttr = await store.GetTtlAttributeNameAsync(request.TableName, cancellationToken);
         var spec = request.TimeToLiveSpecification;

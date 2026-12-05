@@ -53,7 +53,7 @@ public sealed partial class DynamoDbClient
                     "TransactItems can only contain one of ConditionCheck, Put, Update or Delete");
 
             var extracted = ExtractTransactWriteAction(item);
-            _ = Validation.TableName(extracted.TableName);
+            _ = Validation.Required(extracted.TableName, "tableName");
             ItemValidator.ValidateExpressionAttributeValues(extracted.ExpressionAttributeValues);
 
             if (extracted.ActionType is TransactActionType.Update
@@ -64,8 +64,7 @@ public sealed partial class DynamoDbClient
             if (!metadataByTable.TryGetValue(extracted.TableName, out var metadata))
             {
                 var tableKeyInfo = await store.GetKeySchemaAsync(extracted.TableName, cancellationToken)
-                    ?? throw new ResourceNotFoundException(
-                        $"Requested resource not found: Table: {extracted.TableName} not found");
+                    ?? throw Validation.TableNotFound(extracted.TableName);
                 metadata = new TableMetadata(
                     tableKeyInfo,
                     await store.GetTtlAttributeNameAsync(extracted.TableName, cancellationToken),
@@ -285,12 +284,11 @@ public sealed partial class DynamoDbClient
         foreach (var transactItem in request.TransactItems)
         {
             var get = Validation.Required(transactItem.Get, "get");
-            _ = Validation.TableName(get.TableName);
+            _ = Validation.Required(get.TableName, "tableName");
             _ = Validation.Required(get.Key, "key");
 
             var keyInfo = await store.GetKeySchemaAsync(get.TableName, cancellationToken)
-                ?? throw new ResourceNotFoundException(
-                    $"Requested resource not found: Table: {get.TableName} not found");
+                ?? throw Validation.TableNotFound(get.TableName);
 
             // Parse the projection expression upfront so a malformed expression throws ValidationException
             // before any item lookup, matching GetItem behavior and real DynamoDB's validation order.

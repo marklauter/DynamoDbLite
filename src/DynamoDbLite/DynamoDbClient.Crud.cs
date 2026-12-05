@@ -32,14 +32,14 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
         _ = Validation.Required(request.Item, "item");
         ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
 
         var nowEpoch = SqliteStore.NowEpoch();
 
         var keyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         var indexes = await store.GetIndexDefinitionsAsync(request.TableName, cancellationToken);
         var (pk, sk) = ItemValidator.ValidateItem(request.Item, keyInfo, indexes);
@@ -100,13 +100,13 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
         _ = Validation.Required(request.Key, "key");
 
         var nowEpoch = SqliteStore.NowEpoch();
 
         var keyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         IReadOnlyList<Expressions.AttributePath>? projectionPaths = null;
         if (!string.IsNullOrEmpty(request.ProjectionExpression))
@@ -156,14 +156,14 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
         _ = Validation.Required(request.Key, "key");
         ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
 
         var nowEpoch = SqliteStore.NowEpoch();
 
         var keyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         var (pk, sk) = ItemValidator.ValidateKey(request.Key, keyInfo);
 
@@ -203,7 +203,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
         _ = Validation.Required(request.Key, "key");
         ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
         ItemValidator.ValidateAttributeUpdates(request.AttributeUpdates);
@@ -211,7 +211,7 @@ public sealed partial class DynamoDbClient
         var nowEpoch = SqliteStore.NowEpoch();
 
         var keyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         var (pk, sk) = ItemValidator.ValidateKey(request.Key, keyInfo);
         var existingJson = await store.GetItemAsync(request.TableName, pk, sk, nowEpoch, cancellationToken);

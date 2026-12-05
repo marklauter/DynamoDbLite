@@ -47,7 +47,7 @@ public sealed partial class DynamoDbClient
         foreach (var (tableName, keysAndAttributes) in request.RequestItems)
         {
             var keyInfo = await store.GetKeySchemaAsync(tableName, cancellationToken)
-                ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {tableName} not found");
+                ?? throw Validation.TableNotFound(tableName);
 
             keyInfoByTable[tableName] = keyInfo;
 
@@ -123,7 +123,7 @@ public sealed partial class DynamoDbClient
         foreach (var (tableName, writeRequests) in request.RequestItems)
         {
             var metadata = store.GetBatchWriteMetadata(tableName)
-                ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {tableName} not found");
+                ?? throw Validation.TableNotFound(tableName);
 
             var keyInfo = metadata.KeyInfo;
             var ttlAttr = metadata.TtlAttributeName;

@@ -123,8 +123,8 @@ internal static class ExpressionHelper
         }
     }
 
-    // The type AttributeValueSerializer stores the value as, in its precedence; an empty set is
-    // still its set type.
+    // The value's type, tested in AttributeValueSerializer's precedence; an empty set, list or map
+    // keeps its type.
     internal static string GetAttributeType(AttributeValue value) =>
         value switch
         {

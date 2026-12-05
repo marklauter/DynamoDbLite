@@ -13,7 +13,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         // Support legacy KeyConditions by converting to KeyConditionExpression
         if (string.IsNullOrWhiteSpace(request.KeyConditionExpression) && request.KeyConditions is { Count: > 0 })
@@ -32,7 +32,7 @@ public sealed partial class DynamoDbClient
 
         // Validate table exists
         var tableKeyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         if (!string.IsNullOrEmpty(request.IndexName))
             return await QueryIndexAsync(request, tableKeyInfo, nowEpoch, cancellationToken);

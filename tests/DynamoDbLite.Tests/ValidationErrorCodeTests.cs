@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using DynamoDbLite.SqliteStores;
 using DynamoDbLite.Tests.Fixtures;
 
 namespace DynamoDbLite.Tests;
@@ -52,6 +53,48 @@ public sealed class ValidationErrorCodeTests
                 () => client.GetItemAsync(new GetItemRequest { TableName = name, Key = Key() }, Ct),
                 "Invalid table/index name.  Table/index names must be between 3 and 255 characters long, and may contain only the characters a-z, A-Z, 0-9, '_', '-', and '.'");
         }
+    }
+
+    // A store written before table names were checked can hold a name CreateTable now rejects.
+    [Fact]
+    public async Task Existing_Table_With_Nonconforming_Name_Stays_Reachable()
+    {
+        var options = new DynamoDbLiteOptions($"Data Source=Legacy_{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        using var store = new InMemorySqliteStore(options);
+        using var client = new DynamoDbClient(options);
+        await store.CreateTableAsync(
+            "T",
+            [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
+            [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
+            null,
+            null,
+            null,
+            Ct);
+        var key = new Dictionary<string, AttributeValue> { ["PK"] = new() { S = "pk" } };
+
+        _ = await client.PutItemAsync(new PutItemRequest { TableName = "T", Item = key }, Ct);
+        Assert.True((await client.GetItemAsync(new GetItemRequest { TableName = "T", Key = key }, Ct)).IsItemSet);
+        _ = await client.BatchWriteItemAsync(new BatchWriteItemRequest
+        {
+            RequestItems = new() { ["T"] = [new WriteRequest { DeleteRequest = new DeleteRequest { Key = key } }] },
+        }, Ct);
+        _ = await client.DeleteTableAsync(new DeleteTableRequest { TableName = "T" }, Ct);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLite)]
+    [InlineData(StoreType.DdbLiteFile)]
+    public async Task Batch_Operations_Reject_Invalid_Table_Name(StoreType st)
+    {
+        var client = Client(st);
+        _ = await AssertValidationAsync(() => client.BatchWriteItemAsync(new BatchWriteItemRequest
+        {
+            RequestItems = new() { ["ab"] = [new WriteRequest { DeleteRequest = new DeleteRequest { Key = Key() } }] },
+        }, Ct));
+        _ = await AssertValidationAsync(() => client.BatchGetItemAsync(new BatchGetItemRequest
+        {
+            RequestItems = new() { ["ab"] = new KeysAndAttributes { Keys = [Key()] } },
+        }, Ct));
     }
 
     [Theory]

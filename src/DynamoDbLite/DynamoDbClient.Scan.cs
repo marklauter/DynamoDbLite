@@ -13,7 +13,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        _ = Validation.TableName(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         ValidateScanSegmentation(request);
 
@@ -26,7 +26,7 @@ public sealed partial class DynamoDbClient
         var nowEpoch = SqliteStore.NowEpoch();
 
         var tableKeyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         if (!string.IsNullOrEmpty(request.IndexName))
             return await ScanIndexAsync(request, tableKeyInfo, nowEpoch, cancellationToken);
