@@ -38,6 +38,7 @@ public sealed partial class DynamoDbClient
             TableName = tableParams.TableName,
             KeySchema = tableParams.KeySchema,
             AttributeDefinitions = tableParams.AttributeDefinitions,
+            BillingMode = tableParams.BillingMode,
             ProvisionedThroughput = tableParams.ProvisionedThroughput,
             GlobalSecondaryIndexes = tableParams.GlobalSecondaryIndexes,
         };

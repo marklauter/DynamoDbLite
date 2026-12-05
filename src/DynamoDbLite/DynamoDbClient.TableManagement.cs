@@ -37,7 +37,7 @@ public sealed partial class DynamoDbClient
             request.TableName,
             request.KeySchema,
             request.AttributeDefinitions,
-            request.ProvisionedThroughput,
+            IsOnDemand(request.BillingMode) ? null : request.ProvisionedThroughput,
             gsiDefs,
             lsiDefs,
             cancellationToken);
@@ -191,7 +191,28 @@ public sealed partial class DynamoDbClient
 
         ValidateAttributeDefinitionsCoverage(request.KeySchema, request.GlobalSecondaryIndexes, request.LocalSecondaryIndexes, request.AttributeDefinitions);
 
+        if (!IsOnDemand(request.BillingMode))
+        {
+            ValidateThroughput(request.ProvisionedThroughput, TableThroughputError);
+            foreach (var gsi in request.GlobalSecondaryIndexes ?? [])
+                ValidateThroughput(gsi.ProvisionedThroughput, IndexThroughputError);
+        }
+
         return (gsiDefs, lsiDefs);
+    }
+
+    private const string TableThroughputError = "Table read and write throughput must be at least 1, and cannot be null";
+    private const string IndexThroughputError = "Global Secondary Index's read and write throughput must be at least 1, and cannot be null";
+
+    // On-demand tables ignore ProvisionedThroughput, as DynamoDB Local does.
+    private static bool IsOnDemand(BillingMode? billingMode) =>
+        billingMode == BillingMode.PAY_PER_REQUEST;
+
+    private static void ValidateThroughput(ProvisionedThroughput? throughput, string message)
+    {
+        if (throughput is not null
+            && (throughput.ReadCapacityUnits is not >= 1 || throughput.WriteCapacityUnits is not >= 1))
+            throw Validation.Error(message);
     }
 
     private static void ValidateKeySchema(
@@ -407,6 +428,13 @@ public sealed partial class DynamoDbClient
 
         if (request.GlobalSecondaryIndexUpdates?.Exists(static u => u.Create is null && u.Update is null && u.Delete is null) == true)
             throw Validation.Error("Update global secondary index action is null");
+
+        // Only a provisioned table stores throughput, so stored throughput marks one.
+        if (description.ProvisionedThroughput.ReadCapacityUnits > 0)
+        {
+            foreach (var update in request.GlobalSecondaryIndexUpdates ?? [])
+                ValidateThroughput(update.Create?.ProvisionedThroughput, IndexThroughputError);
+        }
 
         if (request.GlobalSecondaryIndexUpdates is { Count: > 0 })
         {

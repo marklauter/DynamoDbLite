@@ -768,15 +768,19 @@ internal abstract class SqliteStore
         var root = doc.RootElement;
 
         return root.ValueKind is JsonValueKind.Object
-            && root.TryGetProperty("ReadCapacityUnits", out var rcu)
-            && root.TryGetProperty("WriteCapacityUnits", out var wcu)
             ? new ProvisionedThroughput
             {
-                ReadCapacityUnits = rcu.GetInt64(),
-                WriteCapacityUnits = wcu.GetInt64()
+                ReadCapacityUnits = CapacityUnits(root, "ReadCapacityUnits"),
+                WriteCapacityUnits = CapacityUnits(root, "WriteCapacityUnits")
             }
             : null;
     }
+
+    // Tables created before CreateTable validated throughput may hold a null value.
+    private static long? CapacityUnits(JsonElement throughput, string name) =>
+        throughput.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.Number
+            ? value.GetInt64()
+            : null;
 
     internal async Task<List<(string TableName, string ItemJson)>> BatchGetItemsAsync(
         List<(string TableName, string Pk, string Sk)> keys,
