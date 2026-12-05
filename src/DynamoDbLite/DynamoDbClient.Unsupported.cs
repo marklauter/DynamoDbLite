@@ -126,6 +126,26 @@ public sealed partial class DynamoDbClient
 
     #endregion
 
+    #region Bulk operations
+
+    /// <summary>Not supported.</summary>
+    [ExcludeFromCodeCoverage]
+    public Task<CancelBulkOperationResponse> CancelBulkOperationAsync(CancelBulkOperationRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+    /// <summary>Not supported.</summary>
+    [ExcludeFromCodeCoverage]
+    public Task<DescribeBulkOperationResponse> DescribeBulkOperationAsync(DescribeBulkOperationRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+    /// <summary>Not supported.</summary>
+    [ExcludeFromCodeCoverage]
+    public Task<ListBulkOperationsResponse> ListBulkOperationsAsync(ListBulkOperationsRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+    /// <summary>Not supported.</summary>
+    [ExcludeFromCodeCoverage]
+    public Task<StartBulkPutItemsResponse> StartBulkPutItemsAsync(StartBulkPutItemsRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+    #endregion
+
     #region Vector search
 
     /// <summary>Not supported.</summary>

@@ -77,6 +77,17 @@ internal sealed class DynamoDbPaginatorFactory(IAmazonDynamoDB client)
             static (r, token) => r.NextToken = token));
     }
 
+    public IListBulkOperationsPaginator ListBulkOperations(ListBulkOperationsRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        return new ListBulkOperationsPaginator(new OperationPaginator<ListBulkOperationsRequest, ListBulkOperationsResponse, string>(
+            request,
+            client.ListBulkOperationsAsync,
+            static response => response.NextToken is { Length: > 0 } next ? next : null,
+            static (r, token) => r.NextToken = token));
+    }
+
     public IBatchGetItemPaginator BatchGetItem(BatchGetItemRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);

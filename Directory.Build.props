@@ -19,6 +19,8 @@
 	<PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
 		<IsPackable>false</IsPackable>
 		<IsTestProject>true</IsTestProject>
+		<!-- xunit.v3 4.x defaults to the Microsoft.Testing.Platform runner; keep the VSTest entry point so coverlet.msbuild's coverage floors still run under `dotnet test`. -->
+		<IsTestingPlatformApplication>false</IsTestingPlatformApplication>
 		<CollectCoverage>true</CollectCoverage>
 		<CoverletOutputFormat>cobertura</CoverletOutputFormat>
 		<!-- Exception types are plumbing; exclude from coverage to avoid noise. -->
