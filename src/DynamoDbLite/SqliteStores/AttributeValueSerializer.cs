@@ -114,7 +114,7 @@ internal static class AttributeValueSerializer
         var map = new StoredMap();
 #pragma warning disable IDISP004 // foreach disposes the ObjectEnumerator
         foreach (var p in element.EnumerateObject())
-            map[p.Name] = ReadAttributeValue(p.Value);
+            map.Add(p.Name, ReadAttributeValue(p.Value));
 #pragma warning restore IDISP004
         return map;
     }
