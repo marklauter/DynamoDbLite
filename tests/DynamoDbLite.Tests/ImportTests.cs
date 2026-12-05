@@ -555,6 +555,39 @@ public abstract class ImportTestsBase
         await AssertImportedTwoItemsAsync(description, tableName);
     }
 
+    // Issue #188: ProcessedSizeBytes counted UTF-16 characters per non-blank line. Real DynamoDB
+    // reports the bytes of source data it processed, uncompressed, newlines and blank lines included.
+    [Theory]
+    [InlineData("GZIP")]
+    [InlineData("ZSTD")]
+    [InlineData("NONE")]
+    public async Task Import_Reports_ProcessedSizeBytes_As_Uncompressed_Source_Bytes(string compression)
+    {
+        var first = PlainJsonLines(
+            """{"Item":{"PK":{"S":"pk1"},"Name":{"S":"Zoë – café ☕ 𝄞"}}}""",
+            string.Empty,
+            """{"Item":{"PK":{"S":"pk2"}}}""");
+        var second = PlainJsonLines("""{"Item":{"PK":{"S":"pk3"},"Name":{"S":"日本語"}}}""");
+        byte[] Encode(byte[] plain) => compression switch
+        {
+            "GZIP" => Gzip(plain),
+            "ZSTD" => Zstd(plain),
+            _ => plain,
+        };
+        var tableName = $"ProcessedBytes{compression}ImportTable";
+        var root = Path.Combine(tempDir, tableName);
+        _ = await WriteDataFileAsync(root, "00000000.json.cmp", Encode(first));
+        var source = await WriteDataFileAsync(root, "00000001.json.cmp", Encode(second));
+        var request = ImportFrom(source, tableName);
+        request.InputCompressionType = new InputCompressionType(compression);
+
+        var description = await ImportAndDescribeAsync(request);
+
+        Assert.Equal(ImportStatus.COMPLETED, description.ImportStatus);
+        Assert.Equal(3, description.ImportedItemCount);
+        Assert.Equal(first.Length + second.Length, description.ProcessedSizeBytes);
+    }
+
     [Theory]
     [InlineData("GZIP")]
     [InlineData("ZSTD")]

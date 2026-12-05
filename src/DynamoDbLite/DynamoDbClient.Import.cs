@@ -122,7 +122,6 @@ public sealed partial class DynamoDbClient
                             continue;
 
                         processedCount++;
-                        processedBytes += line.Length;
 
                         // Each line is {"Item":{...dynamodb json...}}
                         using var doc = JsonDocument.Parse(line);
@@ -138,6 +137,10 @@ public sealed partial class DynamoDbClient
 
                         importedCount++;
                     }
+
+                    // Real DynamoDB reports the size of the source data it processed, uncompressed:
+                    // the bytes of each object as decompressed, not the characters of its lines.
+                    processedBytes += ImportDataFile.BytesRead(reader);
                 }
                 // A file that fails to read names the file and the compression, rather than
                 // surfacing as a bare JSON parse error or codec message.

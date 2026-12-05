@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Compression;
 using System.Text.Json;
 using ZstdSharp;
@@ -20,6 +21,7 @@ internal static class ImportDataFile
     private static readonly byte[] GzipMagic = [0x1F, 0x8B];
     private static readonly byte[] ZstdMagic = [0x28, 0xB5, 0x2F, 0xFD];
 
+    [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "Each stream owns the one it wraps; the returned reader owns them all")]
     internal static StreamReader OpenReader(string filePath, string compression)
     {
         // The decompressors read in large chunks of their own, so the file stream is unbuffered
@@ -35,8 +37,13 @@ internal static class ImportDataFile
             Zstd => new DecompressionStream(file, leaveOpen: false),
             _ => file,
         };
-        return new StreamReader(stream, bufferSize: ReaderBufferSize);
+        return new StreamReader(new ByteCountingStream(stream), bufferSize: ReaderBufferSize);
     }
+
+    // The source bytes a reader from OpenReader has consumed, after decompression. Read to the
+    // end, this is the file's uncompressed size, newlines and blank lines included.
+    internal static long BytesRead(StreamReader reader) =>
+        ((ByteCountingStream)reader.BaseStream).BytesRead;
 
     // Rewrites a read or parse failure so it names the file and the declared compression, or
     // returns null for failures that are not about reading the file (e.g. item validation).
