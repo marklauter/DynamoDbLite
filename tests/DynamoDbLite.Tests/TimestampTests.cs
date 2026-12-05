@@ -30,7 +30,7 @@ public sealed class TimestampTests
     }
 
     private static DateTime TruncateToMilliseconds(DateTime value) =>
-        new(value.Ticks - (value.Ticks % TimeSpan.TicksPerMillisecond), value.Kind);
+        new(value.Ticks - value.Ticks % TimeSpan.TicksPerMillisecond, value.Kind);
 
     private void AssertUtcInstant(DateTime? value)
     {
