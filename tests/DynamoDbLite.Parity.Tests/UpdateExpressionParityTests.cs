@@ -205,4 +205,46 @@ public sealed class UpdateExpressionParityTests(DynamoDbFixture fixture)
         Assert.Equal("admin", sorted[0]);
         Assert.Equal("viewer", sorted[1]);
     }
+
+    [Theory]
+    [BackendData]
+    public async Task UpdateItem_DELETE_all_set_elements_removes_attribute(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var tableName = TestTables.UniqueName("update_delall");
+        await TestTables.CreateAndWaitAsync(client, TestTables.HashKeyString(tableName), ct);
+
+        _ = await client.PutItemAsync(new PutItemRequest
+        {
+            TableName = tableName,
+            Item = new Dictionary<string, AttributeValue>
+            {
+                ["PK"] = new() { S = "user-1" },
+                ["s"] = new() { SS = ["a"] },
+                ["m"] = new() { M = new() { ["n"] = new() { NS = ["1", "2"] }, ["k"] = new() { S = "v" } } },
+            },
+        }, ct);
+
+        _ = await client.UpdateItemAsync(new UpdateItemRequest
+        {
+            TableName = tableName,
+            Key = new Dictionary<string, AttributeValue> { ["PK"] = new() { S = "user-1" } },
+            UpdateExpression = "DELETE s :s, m.n :n",
+            ExpressionAttributeValues = new Dictionary<string, AttributeValue>
+            {
+                [":s"] = new() { SS = ["a"] },
+                [":n"] = new() { NS = ["1", "2"] },
+            },
+        }, ct);
+
+        var response = await client.GetItemAsync(new GetItemRequest
+        {
+            TableName = tableName,
+            Key = new Dictionary<string, AttributeValue> { ["PK"] = new() { S = "user-1" } },
+        }, ct);
+
+        Assert.False(response.Item.ContainsKey("s"));
+        Assert.Equal(["k"], response.Item["m"].M.Keys);
+    }
 }

@@ -198,6 +198,50 @@ public sealed class LegacyAttributeUpdatesTests
         Assert.Equal(["0A", "0C"], HexSet(item["blobs"].BS));
     }
 
+    // ── Issue #218: DELETE of every set element removes the attribute ──────
+    // DynamoDB has no empty sets, so it removes the attribute instead of storing one.
+
+    [Theory]
+    [InlineData(StoreType.DdbLite, "SS")]
+    [InlineData(StoreType.DdbLite, "NS")]
+    [InlineData(StoreType.DdbLite, "BS")]
+    [InlineData(StoreType.DdbLiteFile, "SS")]
+    [InlineData(StoreType.DdbLiteFile, "NS")]
+    [InlineData(StoreType.DdbLiteFile, "BS")]
+    public async Task AttributeUpdates_DeleteAllSetElements_RemovesAttribute(StoreType st, string setType)
+    {
+        var client = Client(st);
+        var ct = TestContext.Current.CancellationToken;
+        _ = await PutItemAsync(client, "USER#1", "PROFILE", new Dictionary<string, AttributeValue>
+        {
+            ["s"] = TwoElementSet(setType)
+        });
+
+        _ = await client.UpdateItemAsync(new UpdateItemRequest
+        {
+            TableName = TestTableName,
+            Key = Key("USER#1", "PROFILE"),
+            AttributeUpdates = new Dictionary<string, AttributeValueUpdate>
+            {
+                ["s"] = new()
+                {
+                    Action = AttributeAction.DELETE,
+                    Value = TwoElementSet(setType)
+                }
+            }
+        }, ct);
+
+        var item = await GetItemAsync(client, "USER#1", "PROFILE", ct);
+        Assert.False(item.ContainsKey("s"));
+    }
+
+    private static AttributeValue TwoElementSet(string setType) => setType switch
+    {
+        "SS" => new() { SS = ["a", "b"] },
+        "NS" => new() { NS = ["1", "2"] },
+        _ => new() { BS = [new MemoryStream([0x0A]), new MemoryStream([0x0B])] }
+    };
+
     // ── Defect 5: ADD onto a mismatched existing type must be rejected ─────
     // Real DynamoDB rejects an ADD whose operand type differs from the stored
     // attribute (e.g. ADD a number set onto an existing string set) instead of

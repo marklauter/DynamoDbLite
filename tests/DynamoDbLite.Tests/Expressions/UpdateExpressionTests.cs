@@ -434,6 +434,51 @@ public sealed class UpdateExpressionTests
         Assert.Contains(result["blobs"].BS, b => b.ToArray().SequenceEqual([(byte)0x03]));
     }
 
+    [Theory]
+    [InlineData("SS")]
+    [InlineData("NS")]
+    [InlineData("BS")]
+    public void Delete_AllElements_RemovesAttribute(string setType)
+    {
+        var item = new Dictionary<string, AttributeValue>
+        {
+            ["PK"] = new() { S = "USER#1" },
+            ["s"] = OneElementSet(setType)
+        };
+
+        var ast = UpdateExpressionParser.Parse("DELETE s :rm");
+        var (result, modifiedKeys) = UpdateExpressionEvaluator.Apply(
+            ast, item, null,
+            new Dictionary<string, AttributeValue> { [":rm"] = OneElementSet(setType) });
+
+        Assert.False(result.ContainsKey("s"));
+        Assert.Contains("s", modifiedKeys);
+    }
+
+    [Fact]
+    public void Delete_AllElements_NestedPath_RemovesAttributeAndKeepsParentMap()
+    {
+        var item = new Dictionary<string, AttributeValue>
+        {
+            ["PK"] = new() { S = "USER#1" },
+            ["m"] = new() { M = new() { ["n"] = new() { NS = ["1", "2"] } } }
+        };
+
+        var ast = UpdateExpressionParser.Parse("DELETE m.n :rm");
+        var (result, _) = UpdateExpressionEvaluator.Apply(
+            ast, item, null,
+            new Dictionary<string, AttributeValue> { [":rm"] = new() { NS = ["1", "2"] } });
+
+        Assert.Empty(result["m"].M);
+    }
+
+    private static AttributeValue OneElementSet(string setType) => setType switch
+    {
+        "SS" => new() { SS = ["a"] },
+        "NS" => new() { NS = ["1"] },
+        _ => new() { BS = [new MemoryStream([0x01])] }
+    };
+
     [Fact]
     public void Delete_OnMissingPath_NoOp()
     {

@@ -371,6 +371,8 @@ public sealed partial class DynamoDbClient
                     {
                         foreach (var s in update.Value.SS)
                             _ = ssVal.SS.Remove(s);
+                        if (ssVal.SS.Count == 0)
+                            _ = result.Remove(attrName);
                     }
 
                     break;
@@ -379,6 +381,8 @@ public sealed partial class DynamoDbClient
                     {
                         foreach (var n in update.Value.NS)
                             _ = nsVal.NS.Remove(n);
+                        if (nsVal.NS.Count == 0)
+                            _ = result.Remove(attrName);
                     }
 
                     break;
@@ -387,6 +391,8 @@ public sealed partial class DynamoDbClient
                     {
                         foreach (var b in update.Value.BS)
                             Expressions.ExpressionHelper.BinarySetRemoveAll(bsVal.BS, b);
+                        if (bsVal.BS.Count == 0)
+                            _ = result.Remove(attrName);
                     }
 
                     break;

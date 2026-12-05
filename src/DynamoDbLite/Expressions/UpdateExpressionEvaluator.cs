@@ -191,20 +191,32 @@ internal static class UpdateExpressionEvaluator
         if (existing is null)
             return;
 
+        int remaining;
         if (existing.SS is not null && deleteValue.SS is not null)
         {
             foreach (var s in deleteValue.SS)
                 _ = existing.SS.Remove(s);
+            remaining = existing.SS.Count;
         }
         else if (existing.NS is not null && deleteValue.NS is not null)
         {
             foreach (var n in deleteValue.NS)
                 _ = existing.NS.Remove(n);
+            remaining = existing.NS.Count;
         }
         else if (existing.BS is not null && deleteValue.BS is not null)
         {
             foreach (var b in deleteValue.BS)
                 ExpressionHelper.BinarySetRemoveAll(existing.BS, b);
+            remaining = existing.BS.Count;
         }
+        else
+        {
+            return;
+        }
+
+        // DynamoDB has no empty sets: deleting every element removes the attribute.
+        if (remaining == 0)
+            ExpressionHelper.RemoveAtPath(item, path, expressionAttributeNames);
     }
 }
