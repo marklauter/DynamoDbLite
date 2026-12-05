@@ -637,6 +637,22 @@ public abstract class ImportTestsBase
         return output.ToArray();
     }
 
+    // GZipStream ends a truncated stream quietly (#192), so a cut that lands on a whole line
+    // imports as COMPLETED. Compressing up to a point inside a line and flushing without the final
+    // block cuts mid-line whatever bytes the compressor produces.
+    private static byte[] TruncatedGzip(byte[] data)
+    {
+        var midLine = Array.LastIndexOf(data, (byte)'\n', data.Length / 2) + 10;
+        using var output = new MemoryStream();
+        using var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true);
+        gzip.Write(data, 0, midLine);
+        gzip.Flush();
+        return output.ToArray();
+    }
+
+    // ZstdSharp detects a cut anywhere in the stream.
+    private static byte[] HalfOf(byte[] compressed) => compressed[..(compressed.Length / 2)];
+
     private static byte[] Zstd(byte[] data)
     {
         using var compressor = new ZstdSharp.Compressor();
@@ -799,15 +815,12 @@ public abstract class ImportTestsBase
     [InlineData("ZSTD")]
     public async Task Import_Truncated_Compressed_File_Fails_Naming_Decompression(string compression)
     {
-        // Enough incompressible-ish lines that the truncation lands inside compressed data. Fixed
-        // content keeps the cut in the same place on every run: GZipStream ends a truncated stream
-        // quietly (#192), so a cut that lands on a whole line would import as COMPLETED.
+        // Enough incompressible-ish lines that the truncation lands inside compressed data.
         var lines = Enumerable.Range(0, 2000)
             .Select(i => "{\"Item\":{\"PK\":{\"S\":\"pk" + i + "-" + unchecked((uint)i * 2654435761u).ToString("x8", CultureInfo.InvariantCulture) + "\"}}}")
             .ToArray();
         var plain = PlainJsonLines(lines);
-        var compressed = compression == "GZIP" ? Gzip(plain) : Zstd(plain);
-        var truncated = compressed[..(compressed.Length / 2)];
+        var truncated = compression == "GZIP" ? TruncatedGzip(plain) : HalfOf(Zstd(plain));
         var tableName = $"Truncated{compression}ImportTable";
         var source = await WriteDataFileAsync(Path.Combine(tempDir, tableName), "00000000.json.cmp", truncated);
         var request = ImportFrom(source, tableName);
