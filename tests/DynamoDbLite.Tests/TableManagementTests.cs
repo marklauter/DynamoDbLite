@@ -669,10 +669,5 @@ public sealed class TableManagementTests
         };
 
     private static Task<CreateTableResponse> CreateSimpleTableAsync(DynamoDbClient client, string tableName) =>
-        client.CreateTableAsync(new CreateTableRequest
-        {
-            TableName = tableName,
-            KeySchema = [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
-            AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }]
-        }, TestContext.Current.CancellationToken);
+        client.CreateTableAsync(HashKeyRequest(tableName), TestContext.Current.CancellationToken);
 }
