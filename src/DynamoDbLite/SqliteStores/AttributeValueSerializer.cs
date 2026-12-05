@@ -109,10 +109,14 @@ internal static class AttributeValueSerializer
         writer.WriteEndObject();
     }
 
-    private static Dictionary<string, AttributeValue> ReadMap(JsonElement element)
+    private static StoredMap ReadMap(JsonElement element)
     {
-        using var obj = element.EnumerateObject();
-        return obj.ToDictionary(p => p.Name, p => ReadAttributeValue(p.Value));
+        var map = new StoredMap();
+#pragma warning disable IDISP004 // foreach disposes the ObjectEnumerator
+        foreach (var p in element.EnumerateObject())
+            map[p.Name] = ReadAttributeValue(p.Value);
+#pragma warning restore IDISP004
+        return map;
     }
 
     private static AttributeValue ReadAttributeValue(JsonElement element)
@@ -134,8 +138,7 @@ internal static class AttributeValueSerializer
             "NS" => new AttributeValue { NS = ReadStringList(prop.Value) },
             "BS" => new AttributeValue { BS = ReadBinaryList(prop.Value) },
             "L" => new AttributeValue { L = ReadAttributeValueList(prop.Value) },
-            // A stored map stays a map when an update empties it, so it serializes back as {"M":{}}.
-            "M" => new AttributeValue { M = new StoredMap(ReadMap(prop.Value)) },
+            "M" => new AttributeValue { M = ReadMap(prop.Value) },
             _ => throw new NotSupportedException() // defensive: unknown DynamoDB type tag
         };
 
@@ -159,9 +162,9 @@ internal static class AttributeValueSerializer
         return list;
     }
 
-    private static List<AttributeValue> ReadAttributeValueList(JsonElement element)
+    private static StoredList ReadAttributeValueList(JsonElement element)
     {
-        var list = new List<AttributeValue>(element.GetArrayLength());
+        var list = new StoredList(element.GetArrayLength());
 #pragma warning disable IDISP004 // foreach disposes the ArrayEnumerator
         foreach (var e in element.EnumerateArray())
             list.Add(ReadAttributeValue(e));
@@ -169,8 +172,13 @@ internal static class AttributeValueSerializer
         return list;
     }
 
-    private sealed class StoredMap(Dictionary<string, AttributeValue> entries)
-        : Dictionary<string, AttributeValue>(entries);
+    // Stored maps and lists stay typed when an update empties them, so they serialize back as
+    // {"M":{}} and {"L":[]} (see IsAlwaysSend).
+    private sealed class StoredMap
+        : Dictionary<string, AttributeValue>;
+
+    private sealed class StoredList(int capacity)
+        : List<AttributeValue>(capacity);
 
     /// <summary>
     /// Detects the SDK's AlwaysSendDictionary/AlwaysSendList marker types,

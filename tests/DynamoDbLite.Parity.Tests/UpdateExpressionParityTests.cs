@@ -247,4 +247,45 @@ public sealed class UpdateExpressionParityTests(DynamoDbFixture fixture)
         Assert.False(response.Item.ContainsKey("s"));
         Assert.Empty(response.Item["m"].M);
     }
+
+    [Theory]
+    [BackendData]
+    public async Task UpdateItem_emptying_a_list_keeps_an_empty_list(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var tableName = TestTables.UniqueName("update_emptylist");
+        await TestTables.CreateAndWaitAsync(client, TestTables.HashKeyString(tableName), ct);
+
+        _ = await client.PutItemAsync(new PutItemRequest
+        {
+            TableName = tableName,
+            Item = new Dictionary<string, AttributeValue>
+            {
+                ["PK"] = new() { S = "user-1" },
+                ["tagsets"] = new() { L = [new() { SS = ["a"] }] },
+                ["colours"] = new() { L = [new() { S = "x" }] },
+            },
+        }, ct);
+
+        _ = await client.UpdateItemAsync(new UpdateItemRequest
+        {
+            TableName = tableName,
+            Key = new Dictionary<string, AttributeValue> { ["PK"] = new() { S = "user-1" } },
+            UpdateExpression = "REMOVE colours[0] DELETE tagsets[0] :a",
+            ExpressionAttributeValues = new Dictionary<string, AttributeValue>
+            {
+                [":a"] = new() { SS = ["a"] },
+            },
+        }, ct);
+
+        var response = await client.GetItemAsync(new GetItemRequest
+        {
+            TableName = tableName,
+            Key = new Dictionary<string, AttributeValue> { ["PK"] = new() { S = "user-1" } },
+        }, ct);
+
+        Assert.Empty(response.Item["tagsets"].L);
+        Assert.Empty(response.Item["colours"].L);
+    }
 }
