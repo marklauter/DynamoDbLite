@@ -72,6 +72,7 @@ public sealed partial class DynamoDbClient
                 TableArn = SqliteStore.TableArn(tableName),
                 S3BucketSource = request.S3BucketSource,
                 InputFormat = InputFormat.DYNAMODB_JSON,
+                InputCompressionType = compression,
                 TableCreationParameters = request.TableCreationParameters,
                 StartTime = DateTime.Parse(startTime, CultureInfo.InvariantCulture)
             },
