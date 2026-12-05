@@ -815,7 +815,8 @@ public abstract class ImportTestsBase
     [InlineData("ZSTD")]
     public async Task Import_Truncated_Compressed_File_Fails_Naming_Decompression(string compression)
     {
-        // Enough incompressible-ish lines that the truncation lands inside compressed data.
+        // Enough incompressible-ish lines that the ZSTD half cut lands inside compressed data; the
+        // GZIP cut is chosen in the plain text (see TruncatedGzip).
         var lines = Enumerable.Range(0, 2000)
             .Select(i => "{\"Item\":{\"PK\":{\"S\":\"pk" + i + "-" + unchecked((uint)i * 2654435761u).ToString("x8", CultureInfo.InvariantCulture) + "\"}}}")
             .ToArray();
