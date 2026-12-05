@@ -341,7 +341,7 @@ public sealed class TableManagementTests
 
         var created = await client.CreateTableAsync(request, ct);
         var described = await client.DescribeTableAsync("Unchanged", ct);
-        var updated = await client.UpdateTableAsync(new UpdateTableRequest { TableName = "Unchanged" }, ct);
+        var updated = await client.UpdateTableAsync(new UpdateTableRequest { TableName = "Unchanged", DeletionProtectionEnabled = false }, ct);
         var deleted = await client.DeleteTableAsync("Unchanged", ct);
 
         foreach (var throughput in new[]
@@ -358,6 +358,149 @@ public sealed class TableManagementTests
             Assert.Equal(rcu ?? 0, throughput.ReadCapacityUnits);
             Assert.Equal(wcu ?? 0, throughput.WriteCapacityUnits);
         }
+    }
+
+    // ── UpdateTableAsync ───────────────────────────────────────────────
+
+    private static readonly Dictionary<string, Action<UpdateTableRequest>> EmptyUpdateShapes = new()
+    {
+        ["none"] = static _ => { },
+        ["attribute definitions only"] = static r => r.AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
+        ["empty GSI updates"] = static r => r.GlobalSecondaryIndexUpdates = [],
+        ["empty replica updates"] = static r => r.ReplicaUpdates = [],
+        ["empty witness updates"] = static r => r.GlobalTableWitnessUpdates = [],
+        ["empty vector index updates"] = static r => r.VectorIndexUpdates = [],
+    };
+
+    // Each field AWS accepts as an update on its own, keyed by UpdateTableRequest property name.
+    private static readonly Dictionary<string, Action<UpdateTableRequest>> SingleFieldUpdateShapes = new()
+    {
+        [nameof(UpdateTableRequest.BillingMode)] = static r => r.BillingMode = BillingMode.PAY_PER_REQUEST,
+        [nameof(UpdateTableRequest.ProvisionedThroughput)] = static r => r.ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 1, WriteCapacityUnits = 1 },
+        [nameof(UpdateTableRequest.StreamSpecification)] = static r => r.StreamSpecification = new StreamSpecification { StreamEnabled = true, StreamViewType = StreamViewType.NEW_IMAGE },
+        [nameof(UpdateTableRequest.SSESpecification)] = static r => r.SSESpecification = new SSESpecification { Enabled = true },
+        [nameof(UpdateTableRequest.ReplicaUpdates)] = static r => r.ReplicaUpdates = [new ReplicationGroupUpdate { Create = new CreateReplicationGroupMemberAction { RegionName = "us-west-2" } }],
+        [nameof(UpdateTableRequest.GlobalTableWitnessUpdates)] = static r => r.GlobalTableWitnessUpdates = [new GlobalTableWitnessGroupUpdate { Create = new CreateGlobalTableWitnessGroupMemberAction { RegionName = "us-west-2" } }],
+        [nameof(UpdateTableRequest.GlobalSecondaryIndexUpdates)] = static r => r.GlobalSecondaryIndexUpdates = [new GlobalSecondaryIndexUpdate { Delete = new DeleteGlobalSecondaryIndexAction { IndexName = "Missing" } }],
+        [nameof(UpdateTableRequest.GlobalTableSettingsReplicationMode)] = static r => r.GlobalTableSettingsReplicationMode = GlobalTableSettingsReplicationMode.ENABLED,
+        [nameof(UpdateTableRequest.VectorIndexUpdates)] = static r => r.VectorIndexUpdates = [new VectorIndexUpdate { Delete = new DeleteVectorIndexAction { IndexName = "Missing" } }],
+        [nameof(UpdateTableRequest.TableClass)] = static r => r.TableClass = TableClass.STANDARD_INFREQUENT_ACCESS,
+        [nameof(UpdateTableRequest.DeletionProtectionEnabled)] = static r => r.DeletionProtectionEnabled = false,
+        [nameof(UpdateTableRequest.DisassociationProtectionEnabled)] = static r => r.DisassociationProtectionEnabled = false,
+        [nameof(UpdateTableRequest.OnDemandThroughput)] = static r => r.OnDemandThroughput = new OnDemandThroughput { MaxReadRequestUnits = 10 },
+        [nameof(UpdateTableRequest.WarmThroughput)] = static r => r.WarmThroughput = new WarmThroughput { ReadUnitsPerSecond = 13000 },
+    };
+
+    private static TheoryData<StoreType, string> PerStore(IEnumerable<string> shapes)
+    {
+        var data = new TheoryData<StoreType, string>();
+        foreach (var st in new[] { StoreType.DdbLiteFile, StoreType.DdbLite })
+        {
+            foreach (var shape in shapes)
+                data.Add(st, shape);
+        }
+
+        return data;
+    }
+
+    public static TheoryData<StoreType, string> EmptyUpdates() => PerStore(EmptyUpdateShapes.Keys);
+
+    // GSI updates have their own tests; that row only feeds the property guard.
+    public static TheoryData<StoreType, string> SingleFieldUpdates() =>
+        PerStore(SingleFieldUpdateShapes.Keys.Where(static k => k != nameof(UpdateTableRequest.GlobalSecondaryIndexUpdates)));
+
+    [Theory]
+    [MemberData(nameof(EmptyUpdates))]
+    public async Task UpdateTableAsync_nothing_to_update_throws_ValidationException(StoreType st, string shape)
+    {
+        var client = Client(st);
+        _ = await CreateSimpleTableAsync(client, "Empty");
+        var request = new UpdateTableRequest { TableName = "Empty" };
+        EmptyUpdateShapes[shape](request);
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(request, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Equal("Nothing to update", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
+    public async Task UpdateTableAsync_throughput_overload_without_throughput_throws_ValidationException(StoreType st)
+    {
+        var client = Client(st);
+        _ = await CreateSimpleTableAsync(client, "Empty");
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync("Empty", null!, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Equal("Nothing to update", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
+    public async Task UpdateTableAsync_GSI_update_without_action_throws_ValidationException(StoreType st)
+    {
+        var client = Client(st);
+        _ = await CreateSimpleTableAsync(client, "NoAction");
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(new UpdateTableRequest
+            {
+                TableName = "NoAction",
+                GlobalSecondaryIndexUpdates = [new GlobalSecondaryIndexUpdate()],
+            }, TestContext.Current.CancellationToken));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Equal("Update global secondary index action is null", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
+    public async Task UpdateTableAsync_nothing_to_update_on_missing_table_throws_ResourceNotFound(StoreType st)
+    {
+        var client = Client(st);
+
+        _ = await Assert.ThrowsAsync<ResourceNotFoundException>(() =>
+            client.UpdateTableAsync(new UpdateTableRequest { TableName = "Missing" }, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [MemberData(nameof(SingleFieldUpdates))]
+    public async Task UpdateTableAsync_single_field_update_is_accepted(StoreType st, string field)
+    {
+        var client = Client(st);
+        _ = await CreateSimpleTableAsync(client, "Single");
+        var request = new UpdateTableRequest { TableName = "Single" };
+        SingleFieldUpdateShapes[field](request);
+
+        var response = await client.UpdateTableAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal("Single", response.TableDescription.TableName);
+    }
+
+    // Fails when an SDK upgrade adds an UpdateTableRequest field, so HasUpdate gets reviewed.
+    [Fact]
+    public void UpdateTableRequest_every_update_field_is_known()
+    {
+        string[] notUpdates =
+        [
+            nameof(UpdateTableRequest.TableName),
+            nameof(UpdateTableRequest.AttributeDefinitions),
+            nameof(UpdateTableRequest.MultiRegionConsistency),
+        ];
+        var declared = typeof(UpdateTableRequest)
+            .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly)
+            .Select(static p => p.Name)
+            .Except(notUpdates)
+            .Order();
+
+        Assert.Equal(SingleFieldUpdateShapes.Keys.Order(), declared);
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────
