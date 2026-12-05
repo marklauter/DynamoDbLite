@@ -1,12 +1,11 @@
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Compression;
-using System.Text.Json;
 using ZstdSharp;
 
 namespace DynamoDbLite;
 
 // Opens an import data file as the caller's InputCompressionType declares it: GZIP, ZSTD, or
-// NONE (plain JSON lines), and explains a file that fails to read in terms of that file.
+// NONE (plain JSON lines), and explains a file that cannot be read as declared.
 internal static class ImportDataFile
 {
     internal const string None = "NONE";
@@ -40,35 +39,23 @@ internal static class ImportDataFile
         return new StreamReader(new ByteCountingStream(stream), bufferSize: ReaderBufferSize);
     }
 
-    // Rewrites a read or parse failure so it names the file and the declared compression, or
-    // returns null for failures that are not about reading the file (e.g. item validation).
-    //   - The codec rejected the bytes: the file is not in the declared compression, or is
-    //     corrupt or cut off. ZstdSharp reports a truncated frame as EndOfStreamException.
-    //   - Declared NONE but the file starts with a GZIP or ZSTD signature: the caller left
-    //     InputCompressionType unset for a compressed file.
-    //   - Invalid JSON otherwise. GZipStream ends quietly on a truncated member, so a cut-off
-    //     GZIP file surfaces here as an incomplete final line.
-    internal static Exception? ExplainFailure(string filePath, string compression, Exception ex)
-    {
-        var name = Path.GetFileName(filePath);
+    // Explains a failure to read the file as its declared compression, or returns null for one
+    // that is not about the codec: the file is not in the declared compression, or is corrupt or
+    // cut off. ZstdSharp reports a truncated frame as EndOfStreamException; GZipStream ends
+    // quietly on a truncated member, so a cut-off GZIP file ends in an incomplete final line.
+    internal static string? ExplainReadFailure(string filePath, string compression, Exception ex) =>
+        compression != None && ex is InvalidDataException or ZstdException or EndOfStreamException
+            ? $"Data file '{Path.GetFileName(filePath)}' could not be decompressed as {compression}: {ex.Message}"
+            : null;
 
-        if (compression != None && ex is InvalidDataException or ZstdException or EndOfStreamException)
-            return new InvalidDataException(
-                $"Data file '{name}' could not be decompressed as {compression}: {ex.Message}", ex);
+    // Explains a file declared NONE that starts with a GZIP or ZSTD signature: the caller left
+    // InputCompressionType unset for a compressed file. Returns null otherwise.
+    internal static string? ExplainCompressionMismatch(string filePath, string compression) =>
+        compression == None && DetectCompression(filePath) is { } actual
+            ? $"Data file '{Path.GetFileName(filePath)}' appears to be {actual}-compressed, but InputCompressionType is NONE"
+            : null;
 
-        if (ex is not JsonException)
-            return null;
-
-        if (compression == None && DetectCompression(filePath) is { } actual)
-            return new InvalidDataException(
-                $"Data file '{name}' appears to be {actual}-compressed, but InputCompressionType is NONE", ex);
-
-        var truncationHint = compression == None ? string.Empty : "; a truncated compressed file also ends this way";
-        return new InvalidDataException(
-            $"Data file '{name}' ({compression}) contains a line that is not valid JSON{truncationHint}: {ex.Message}", ex);
-    }
-
-    // Best effort: if the file cannot be reopened, the caller reports the original JSON failure.
+    // Best effort: a file that cannot be opened here fails when the import opens it.
     private static string? DetectCompression(string filePath)
     {
         Span<byte> header = stackalloc byte[4];

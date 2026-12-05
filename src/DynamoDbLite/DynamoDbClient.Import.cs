@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using DynamoDbLite.Expressions;
 using DynamoDbLite.Serialization;
 using DynamoDbLite.SqliteStores;
 using DynamoDbLite.SqliteStores.Models;
@@ -61,14 +62,24 @@ public sealed partial class DynamoDbClient
             tableCreationJson, startTime, request.ClientToken, cancellationToken);
 
         // Create the table before importing into it, so another caller cannot create the same
-        // table between the check and the creation.
-        _ = await CreateTableAsync(createTableRequest, cancellationToken);
+        // table between the check and the creation. A caller that loses that race, or fails to
+        // create the table for any other reason, is rejected and, as in real DynamoDB, leaves no
+        // import behind.
+        try
+        {
+            _ = await CreateTableAsync(createTableRequest, cancellationToken);
+        }
+        catch
+        {
+            await store.DeleteImportRecordAsync(importArn, CancellationToken.None);
+            throw;
+        }
 
         // Real DynamoDB completes the import server-side after responding, so the response always
         // reports IN_PROGRESS and the caller polls DescribeImport for the terminal status. There is
         // no server here, so the work runs inline and the record is already terminal by the time
         // the caller can poll. The reported status stays IN_PROGRESS for parity with the API shape.
-        await ExecuteImportAsync(importArn, tableName, s3Bucket, s3KeyPrefix, compression);
+        await ExecuteImportAsync(importArn, tableParams, s3Bucket, s3KeyPrefix, compression);
 
         return new ImportTableResponse
         {
@@ -87,11 +98,25 @@ public sealed partial class DynamoDbClient
         };
     }
 
+    private const string ItemValidationMessage =
+        "Some of the items failed validation checks and were not imported. Please check CloudWatch error logs for more details.";
+
+    // Real DynamoDB skips and counts an item that fails validation and imports the rest, then ends
+    // FAILED with ItemValidationError; the table and the items it imported are kept. A data file
+    // that cannot be read stops that file only ("we may skip processing the remaining portion of
+    // the object"): it counts as one failed item, so the import still ends FAILED, and the next
+    // file is imported. Each skip is logged, in place of the CloudWatch error log.
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Import failures are reported through the import record's FAILED status, matching the API contract, rather than thrown")]
     private async Task ExecuteImportAsync(
-        string importArn, string tableName,
+        string importArn, TableCreationParameters tableParams,
         string s3Bucket, string s3KeyPrefix, string compression)
     {
+        long importedCount = 0;
+        long processedCount = 0;
+        long processedBytes = 0;
+        long errorCount = 0;
+        string? fileFailure = null;
+
         try
         {
             var basePath = string.IsNullOrEmpty(s3KeyPrefix)
@@ -113,61 +138,83 @@ public sealed partial class DynamoDbClient
                 return;
             }
 
-            var dataFiles = ExportHelper.FindDataFiles(basePath);
-
-            long importedCount = 0;
-            long processedCount = 0;
-            long processedBytes = 0;
-
-            foreach (var filePath in dataFiles)
+            foreach (var filePath in ExportHelper.FindDataFiles(basePath))
             {
-                using var reader = ImportDataFile.OpenReader(filePath, compression);
-                try
+                var fileName = Path.GetFileName(filePath);
+
+                if (ImportDataFile.ExplainCompressionMismatch(filePath, compression) is { } mismatch)
                 {
-                    while (await reader.ReadLineAsync() is { } line)
+                    SkipFile(null, fileName, mismatch);
+                    continue;
+                }
+
+                using var reader = ImportDataFile.OpenReader(filePath, compression);
+                var lineNumber = 0;
+                while (true)
+                {
+                    string? line;
+                    try
                     {
-                        if (string.IsNullOrWhiteSpace(line))
-                            continue;
-
-                        processedCount++;
-
-                        // Each line is {"Item":{...dynamodb json...}}
-                        using var doc = JsonDocument.Parse(line);
-                        var itemElement = doc.RootElement.GetProperty("Item");
-                        var itemJson = itemElement.GetRawText();
-                        var item = AttributeValueSerializer.Deserialize(itemJson);
-
-                        _ = await PutItemAsync(new PutItemRequest
-                        {
-                            TableName = tableName,
-                            Item = item
-                        });
-
-                        importedCount++;
+                        line = await reader.ReadLineAsync();
+                    }
+                    catch (Exception ex) when (ImportDataFile.ExplainReadFailure(filePath, compression, ex) is { } failure)
+                    {
+                        SkipFile(ex, fileName, failure);
+                        break;
                     }
 
-                    // Real DynamoDB reports the size of the source data it processed, uncompressed:
-                    // its documented example counts every byte of a one-item CSV object, header and
-                    // newline included, and import is billed on that uncompressed size. The reader's
-                    // base stream counts the decompressed bytes read, so after the last line it
-                    // holds the whole object's size.
-                    processedBytes += reader.BaseStream.Position;
+                    if (line is null)
+                        break;
+
+                    lineNumber++;
+                    if (string.IsNullOrWhiteSpace(line))
+                        continue;
+
+                    processedCount++;
+
+                    Dictionary<string, AttributeValue> item;
+                    try
+                    {
+                        item = ParseImportItem(line, tableParams);
+                    }
+                    catch (Exception ex) when (IsInvalidItem(ex))
+                    {
+                        errorCount++;
+                        LogImportItemSkipped(ex, importArn, lineNumber, fileName);
+                        continue;
+                    }
+
+                    _ = await PutItemAsync(new PutItemRequest
+                    {
+                        TableName = tableParams.TableName,
+                        Item = item
+                    });
+
+                    importedCount++;
                 }
-                // A file that fails to read names the file and the compression, rather than
-                // surfacing as a bare JSON parse error or codec message.
-                catch (Exception ex)
-                {
-                    var explained = ImportDataFile.ExplainFailure(filePath, compression, ex);
-                    if (explained is null)
-                        throw;
-                    throw explained;
-                }
+
+                // Real DynamoDB reports the size of the source data it processed, uncompressed:
+                // its documented example counts every byte of a one-item CSV object, header and
+                // newline included, and import is billed on that uncompressed size. The reader's
+                // base stream counts the decompressed bytes read.
+                processedBytes += reader.BaseStream.Position;
             }
 
             var endTime = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-            await store.UpdateImportStatusAsync(
-                importArn, "COMPLETED", endTime,
-                importedCount, processedCount, processedBytes, 0L, null, null);
+            if (errorCount == 0)
+            {
+                await store.UpdateImportStatusAsync(
+                    importArn, "COMPLETED", endTime,
+                    importedCount, processedCount, processedBytes, 0L, null, null);
+            }
+            else
+            {
+                // A file failure is appended so the message names the file and the compression.
+                var message = fileFailure is null ? ItemValidationMessage : $"{ItemValidationMessage} {fileFailure}";
+                await store.UpdateImportStatusAsync(
+                    importArn, "FAILED", endTime,
+                    importedCount, processedCount, processedBytes, errorCount, "ItemValidationError", message);
+            }
         }
         catch (Exception ex)
         {
@@ -176,14 +223,38 @@ public sealed partial class DynamoDbClient
             {
                 var endTime = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
                 await store.UpdateImportStatusAsync(
-                    importArn, "FAILED", endTime, null, null, null, null, "INTERNAL_ERROR", ex.Message);
+                    importArn, "FAILED", endTime,
+                    importedCount, processedCount, processedBytes, errorCount, "INTERNAL_ERROR", ex.Message);
             }
             catch (Exception writeEx)
             {
                 LogImportStatusWriteFailed(writeEx, importArn, ex.Message);
             }
         }
+
+        void SkipFile(Exception? ex, string fileName, string failure)
+        {
+            processedCount++;
+            errorCount++;
+            fileFailure ??= failure;
+            LogImportFileSkipped(ex, importArn, fileName, failure);
+        }
     }
+
+    // Reads one export line, {"Item":{...}}, as an item carrying the table's key attributes.
+    private static Dictionary<string, AttributeValue> ParseImportItem(string line, TableCreationParameters tableParams)
+    {
+        using var doc = JsonDocument.Parse(line);
+        var item = AttributeValueSerializer.Deserialize(doc.RootElement.GetProperty("Item").GetRawText());
+        KeyHelper.ValidateKeyTypes(item, tableParams.KeySchema, tableParams.AttributeDefinitions);
+        return item;
+    }
+
+    // What ParseImportItem throws for a line that is not a valid item: not JSON, not an object,
+    // no Item, a malformed attribute value, or a missing or mistyped key.
+    private static bool IsInvalidItem(Exception ex) =>
+        ex is JsonException or InvalidOperationException or KeyNotFoundException
+            or FormatException or NotSupportedException or AmazonDynamoDBException;
 
     // Real DynamoDB rejects a value outside the InputCompressionType enum at request validation,
     // before any import record exists. Unset means NONE.

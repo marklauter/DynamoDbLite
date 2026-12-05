@@ -278,13 +278,18 @@ internal abstract class SqliteStore
         return rows.AsList();
     }
 
-    internal async Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default)
+    // Overridable so a test can reproduce a lost create race: another caller creating the table
+    // between the existence check and the create.
+    internal virtual async Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default)
     {
         using var connection = await OpenConnectionAsync(cancellationToken);
         return await connection.ExecuteScalarAsync<int>(
             "SELECT COUNT(1) FROM tables WHERE table_name = @tableName",
             new { tableName }) > 0;
     }
+
+    private const int SqliteConstraintPrimaryKey = 1555;
+    private const int SqliteConstraintUnique = 2067;
 
     internal async Task CreateTableAsync(
         string tableName,
@@ -313,12 +318,20 @@ internal abstract class SqliteStore
         using var connection = await OpenConnectionAsync(cancellationToken);
         using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
-        _ = await connection.ExecuteAsync("""
-            INSERT INTO tables (table_name, key_schema_json, attribute_definitions_json, provisioned_throughput_json, global_secondary_indexes_json, local_secondary_indexes_json, created_at, status)
-            VALUES (@tableName, @keySchemaJson, @attrDefsJson, @throughputJson, @gsiJson, @lsiJson, @now, 'ACTIVE')
-            """,
-            new { tableName, keySchemaJson, attrDefsJson, throughputJson, gsiJson, lsiJson, now },
-            transaction);
+        // A caller that loses a create race passes the existence check and then hits the key.
+        try
+        {
+            _ = await connection.ExecuteAsync("""
+                INSERT INTO tables (table_name, key_schema_json, attribute_definitions_json, provisioned_throughput_json, global_secondary_indexes_json, local_secondary_indexes_json, created_at, status)
+                VALUES (@tableName, @keySchemaJson, @attrDefsJson, @throughputJson, @gsiJson, @lsiJson, @now, 'ACTIVE')
+                """,
+                new { tableName, keySchemaJson, attrDefsJson, throughputJson, gsiJson, lsiJson, now },
+                transaction);
+        }
+        catch (SqliteException ex) when (ex.SqliteExtendedErrorCode is SqliteConstraintPrimaryKey or SqliteConstraintUnique)
+        {
+            throw new ResourceInUseException($"Table already exists: {tableName}");
+        }
 
         foreach (var idx in gsiDefinitions ?? [])
             await CreateIndexTableAsync(connection, tableName, idx.IndexName, transaction);
@@ -470,7 +483,8 @@ internal abstract class SqliteStore
 
     private void InvalidateMetadata(string tableName) => _ = metadataCache.TryRemove(tableName, out _);
 
-    internal async Task<string?> PutItemAsync(string tableName, string pk, string sk, string itemJson, double? skNum = null, double? ttlEpoch = null, double? nowEpoch = null, CancellationToken cancellationToken = default)
+    // Overridable so a test can fail an import's write mid-flight, which real SQLite will not do to order.
+    internal virtual async Task<string?> PutItemAsync(string tableName, string pk, string sk, string itemJson, double? skNum = null, double? ttlEpoch = null, double? nowEpoch = null, CancellationToken cancellationToken = default)
     {
         using var connection = await OpenConnectionAsync(cancellationToken);
         using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1656,6 +1670,14 @@ internal abstract class SqliteStore
             VALUES (@importArn, @tableName, @format, @compression, @bucket, @prefix, @tableCreationJson, @startTime, @clientToken)
             """,
             new { importArn, tableName, format, compression, bucket, prefix, tableCreationJson, startTime, clientToken });
+    }
+
+    internal async Task DeleteImportRecordAsync(string importArn, CancellationToken cancellationToken = default)
+    {
+        using var connection = await OpenConnectionAsync(cancellationToken);
+        _ = await connection.ExecuteAsync(
+            "DELETE FROM imports WHERE import_arn = @importArn",
+            new { importArn });
     }
 
     internal async Task UpdateImportStatusAsync(

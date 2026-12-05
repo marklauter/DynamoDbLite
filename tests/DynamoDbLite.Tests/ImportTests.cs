@@ -11,6 +11,8 @@ public abstract class ImportTestsBase
 {
     protected DynamoDbClient client = null!;
 
+    private protected readonly CapturingLogger logger = new();
+
     protected abstract DynamoDbClient CreateClient();
 
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"dynamo_import_test_{Guid.NewGuid():N}");
@@ -486,19 +488,94 @@ public abstract class ImportTestsBase
             }
         };
 
-    [Fact]
-    public async Task Import_Failing_Mid_Flight_Records_Internal_Error()
-    {
-        var source = await WriteExportLayoutAsync(
-            Path.Combine(tempDir, "malformed"),
-            """{"Item":{"PK":{"S":"pk1"}}}""",
-            "{ this is not json");
+    private const string ItemValidationMessage =
+        "Some of the items failed validation checks and were not imported. Please check CloudWatch error logs for more details.";
 
-        var described = await ImportAndDescribeAsync(ImportFrom(source, "MalformedImportTable"));
+    // Issue #190: real DynamoDB skips and counts an item that fails validation, imports the rest,
+    // and ends FAILED with ItemValidationError, keeping the table and the items it imported.
+    [Fact]
+    public async Task Import_Skips_Invalid_Items_And_Fails_With_ItemValidationError()
+    {
+        const string tableName = "InvalidItemsImportTable";
+        var source = await WriteExportLayoutAsync(
+            Path.Combine(tempDir, "invalid-items"),
+            """{"Item":{"PK":{"S":"pk1"}}}""",
+            "{ this is not json",
+            """{"NotItem":{"PK":{"S":"x"}}}""",
+            """{"Item":{"Other":{"S":"x"}}}""",
+            """{"Item":{"PK":{"N":"1"}}}""",
+            """[1,2]""",
+            """{"Item":{"PK":"bare"}}""",
+            """{"Item":{"PK":{"S":"pk2"}}}""");
+
+        var described = await ImportAndDescribeAsync(ImportFrom(source, tableName));
 
         Assert.Equal(ImportStatus.FAILED, described.ImportStatus);
-        Assert.Equal("INTERNAL_ERROR", described.FailureCode);
-        Assert.NotEmpty(described.FailureMessage);
+        Assert.Equal("ItemValidationError", described.FailureCode);
+        Assert.Equal(ItemValidationMessage, described.FailureMessage);
+        Assert.Equal(6, described.ErrorCount);
+        Assert.Equal(2, described.ImportedItemCount);
+        Assert.Equal(8, described.ProcessedItemCount);
+        _ = Assert.NotNull(described.EndTime);
+
+        var scan = await client.ScanAsync(new ScanRequest { TableName = tableName }, TestContext.Current.CancellationToken);
+        Assert.Equal(["pk1", "pk2"], scan.Items.Select(static i => i["PK"].S).Order());
+    }
+
+    // Issue #190: each skipped item is logged, naming the data file and line, in place of the
+    // CloudWatch error log real DynamoDB writes.
+    [Fact]
+    public async Task Import_Logs_Each_Skipped_Item()
+    {
+        var source = await WriteExportLayoutAsync(
+            Path.Combine(tempDir, "logged-items"),
+            """{"Item":{"PK":{"S":"pk1"}}}""",
+            "{ this is not json",
+            """{"Item":{"Other":{"S":"x"}}}""");
+
+        var described = await ImportAndDescribeAsync(ImportFrom(source, "LoggedItemsImportTable"));
+
+        var skipped = logger.Entries.Where(static e => e.Message.Contains("skipped", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, skipped.Count);
+        Assert.All(skipped, e =>
+        {
+            Assert.Contains(described.ImportArn, e.Message, StringComparison.Ordinal);
+            Assert.Contains("data.json", e.Message, StringComparison.Ordinal);
+            Assert.NotNull(e.Exception);
+        });
+        Assert.Contains(skipped, static e => e.Message.Contains("line 2", StringComparison.Ordinal));
+        Assert.Contains(skipped, static e => e.Message.Contains("line 3", StringComparison.Ordinal));
+    }
+
+    // Issue #195: two imports racing to create the same table both pass the existence check; the
+    // loser is rejected with ResourceInUseException and, as in real DynamoDB, leaves no import.
+    [Fact]
+    public async Task Concurrent_Imports_Of_Same_Table_Leave_One_Import()
+    {
+        const string tableName = "RacedImportTable";
+        var source = await WriteExportLayoutAsync(
+            Path.Combine(tempDir, "raced"), """{"Item":{"PK":{"S":"pk1"}}}""");
+
+        var attempts = await Task.WhenAll(Enumerable.Range(0, 8).Select(attempt => Task.Run<Exception?>(async () =>
+        {
+            try
+            {
+                _ = await client.ImportTableAsync(ImportFrom(source, tableName), TestContext.Current.CancellationToken);
+                return null;
+            }
+            catch (AmazonDynamoDBException ex)
+            {
+                return ex;
+            }
+        }, TestContext.Current.CancellationToken)));
+
+        _ = Assert.Single(attempts, static a => a is null);
+        Assert.All(attempts.OfType<Exception>(), static ex => Assert.IsType<ResourceInUseException>(ex));
+        var imports = await client.ListImportsAsync(new ListImportsRequest
+        {
+            TableArn = $"arn:aws:dynamodb:local:000000000000:table/{tableName}"
+        }, TestContext.Current.CancellationToken);
+        _ = Assert.Single(imports.ImportSummaryList);
     }
 
     [Fact]
@@ -613,10 +690,41 @@ public abstract class ImportTestsBase
 
         Assert.Equal(ImportStatus.FAILED, description.ImportStatus);
         Assert.Equal(compression, description.InputCompressionType);
-        Assert.Equal("INTERNAL_ERROR", description.FailureCode);
+        Assert.Equal("ItemValidationError", description.FailureCode);
+        Assert.StartsWith(ItemValidationMessage, description.FailureMessage, StringComparison.Ordinal);
         Assert.Contains("00000000.json", description.FailureMessage, StringComparison.Ordinal);
         Assert.Contains($"could not be decompressed as {compression}", description.FailureMessage, StringComparison.Ordinal);
         Assert.Equal(0, description.ImportedItemCount);
+        Assert.Equal(1, description.ErrorCount);
+    }
+
+    // Issue #190: a data file that cannot be read stops that file only ("we may skip processing
+    // the remaining portion of the object"); it counts as one error and the next file imports.
+    [Theory]
+    [InlineData("GZIP")]
+    [InlineData("ZSTD")]
+    public async Task Import_Unreadable_File_Is_Skipped_And_Next_File_Imports(string compression)
+    {
+        var tableName = $"UnreadableFile{compression}ImportTable";
+        var source = await WriteDataFileAsync(
+            Path.Combine(tempDir, tableName), "00000000.json.cmp", TwoItemJsonLines);
+        var dataDir = Directory.GetDirectories(Path.Combine(source, "AWSDynamoDB")).Single();
+        await File.WriteAllBytesAsync(
+            Path.Combine(dataDir, "data", "00000001.json.cmp"), Compress(compression, TwoItemJsonLines),
+            TestContext.Current.CancellationToken);
+        var request = ImportFrom(source, tableName);
+        request.InputCompressionType = new InputCompressionType(compression);
+
+        var description = await ImportAndDescribeAsync(request);
+
+        Assert.Equal(ImportStatus.FAILED, description.ImportStatus);
+        Assert.Equal("ItemValidationError", description.FailureCode);
+        Assert.Contains("Data file '00000000.json.cmp' could not be decompressed", description.FailureMessage, StringComparison.Ordinal);
+        Assert.Equal(1, description.ErrorCount);
+        Assert.Equal(2, description.ImportedItemCount);
+        Assert.Equal(3, description.ProcessedItemCount);
+        var scan = await client.ScanAsync(new ScanRequest { TableName = tableName }, TestContext.Current.CancellationToken);
+        Assert.Equal(2, scan.Count);
     }
 
     [Fact]
@@ -672,11 +780,21 @@ public abstract class ImportTestsBase
 
         var description = await ImportAndDescribeAsync(request);
 
+        // ZstdSharp detects the cut and the rest of the file is skipped; GZipStream ends quietly,
+        // so the items before the cut import and the cut-off final line fails validation.
         Assert.Equal(ImportStatus.FAILED, description.ImportStatus);
-        var expected = compression == "ZSTD"
-            ? "Data file '00000000.json.cmp' could not be decompressed as ZSTD"
-            : "Data file '00000000.json.cmp' (GZIP) contains a line that is not valid JSON; a truncated compressed file also ends this way";
-        Assert.Contains(expected, description.FailureMessage, StringComparison.Ordinal);
+        Assert.Equal("ItemValidationError", description.FailureCode);
+        Assert.Equal(1, description.ErrorCount);
+        Assert.Equal(description.ImportedItemCount + 1, description.ProcessedItemCount);
+        if (compression == "ZSTD")
+        {
+            Assert.Contains("Data file '00000000.json.cmp' could not be decompressed as ZSTD", description.FailureMessage, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(ItemValidationMessage, description.FailureMessage);
+            Assert.True(description.ImportedItemCount > 0);
+        }
     }
 
     // Review finding: a compressed file imported with InputCompressionType unset or NONE failed
@@ -691,12 +809,19 @@ public abstract class ImportTestsBase
         var tableName = $"Undeclared{actual}ImportTable";
         var source = await WriteDataFileAsync(Path.Combine(tempDir, tableName), "00000000.json.cmp", content);
 
+        var dataDir = Directory.GetDirectories(Path.Combine(source, "AWSDynamoDB")).Single();
+        await File.WriteAllBytesAsync(
+            Path.Combine(dataDir, "data", "00000001.json"), TwoItemJsonLines, TestContext.Current.CancellationToken);
+
         var description = await ImportAndDescribeAsync(ImportFrom(source, tableName));
 
         Assert.Equal(ImportStatus.FAILED, description.ImportStatus);
         Assert.Equal("NONE", description.InputCompressionType);
+        Assert.Equal("ItemValidationError", description.FailureCode);
         Assert.Contains("00000000.json.cmp", description.FailureMessage, StringComparison.Ordinal);
         Assert.Contains($"{actual}-compressed", description.FailureMessage, StringComparison.Ordinal);
+        Assert.Equal(1, description.ErrorCount);
+        Assert.Equal(2, description.ImportedItemCount);
     }
 
     // Review finding: request validation must precede the table-existence check, as in real
@@ -822,7 +947,7 @@ public abstract class ImportTestsBase
 public sealed class InMemoryImportTests : ImportTestsBase
 {
     protected override DynamoDbClient CreateClient() =>
-        new(new DynamoDbLiteOptions($"Data Source=Test_{Guid.NewGuid():N};Mode=Memory;Cache=Shared"));
+        new(new DynamoDbLiteOptions($"Data Source=Test_{Guid.NewGuid():N};Mode=Memory;Cache=Shared"), logger);
 }
 
 public sealed class FileBasedImportTests : ImportTestsBase
@@ -831,9 +956,8 @@ public sealed class FileBasedImportTests : ImportTestsBase
 
     protected override DynamoDbClient CreateClient()
     {
-        var (c, path) = FileBasedTestHelper.CreateFileBasedClient();
-        dbPath = path;
-        return c;
+        dbPath = FileBasedTestHelper.NewDbPath();
+        return new(new DynamoDbLiteOptions($"Data Source={dbPath}"), logger);
     }
 
     public override async ValueTask DisposeAsync()
