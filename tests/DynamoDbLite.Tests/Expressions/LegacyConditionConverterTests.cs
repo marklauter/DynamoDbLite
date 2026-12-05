@@ -179,7 +179,7 @@ public sealed class LegacyConditionConverterTests
     // ── Error path ──────────────────────────────────────────────────
 
     [Fact]
-    public void Convert_UnknownOperator_ThrowsArgumentException()
+    public void Convert_UnknownOperator_ThrowsValidationException()
     {
         var conditions = new Dictionary<string, Condition>
         {
@@ -190,7 +190,8 @@ public sealed class LegacyConditionConverterTests
             }
         };
 
-        var ex = Assert.Throws<ArgumentException>(() => LegacyConditionConverter.Convert(conditions));
+        var ex = Assert.Throws<AmazonDynamoDBException>(() => LegacyConditionConverter.Convert(conditions));
+        Assert.Equal("ValidationException", ex.ErrorCode);
         Assert.Contains("BOGUS", ex.Message, StringComparison.Ordinal);
     }
 

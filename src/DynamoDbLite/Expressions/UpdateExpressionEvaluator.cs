@@ -57,7 +57,7 @@ internal static class UpdateExpressionEvaluator
         Dictionary<string, AttributeValue>? expressionAttributeValues) =>
         expressionAttributeValues?.TryGetValue(valueRef, out var v) is true
             ? v
-            : throw new ArgumentException($"Expression attribute value {valueRef} is not defined");
+            : throw Validation.Error($"An expression attribute value used in expression is not defined; attribute value: {valueRef}");
 
     private static AttributeValue ResolveUpdateValue(
         UpdateValue updateValue,
@@ -67,7 +67,7 @@ internal static class UpdateExpressionEvaluator
         updateValue switch
         {
             PathUpdateValue pathVal => ExpressionHelper.ResolvePath(item, pathVal.Path, expressionAttributeNames)
-                ?? throw new ArgumentException("Path not found in item"),
+                ?? throw Validation.Error("The provided expression refers to an attribute that does not exist in the item"),
             ValueRefUpdateValue valueRef => ResolveValueRef(valueRef.ValueRef, expressionAttributeValues),
             ArithmeticUpdateValue arith => EvaluateArithmetic(arith, item, expressionAttributeNames, expressionAttributeValues),
             IfNotExistsUpdateValue ifne => EvaluateIfNotExists(ifne, item, expressionAttributeNames, expressionAttributeValues),
@@ -84,11 +84,8 @@ internal static class UpdateExpressionEvaluator
         var left = ResolveUpdateValue(arith.Left, item, expressionAttributeNames, expressionAttributeValues);
         var right = ResolveUpdateValue(arith.Right, item, expressionAttributeNames, expressionAttributeValues);
 
-        if (left.N is null || right.N is null)
-            throw new ArgumentException("Arithmetic operations require numeric operands");
-
-        var leftNum = decimal.Parse(left.N, CultureInfo.InvariantCulture);
-        var rightNum = decimal.Parse(right.N, CultureInfo.InvariantCulture);
+        var leftNum = decimal.Parse(NumericOperand(left, arith.Operator), CultureInfo.InvariantCulture);
+        var rightNum = decimal.Parse(NumericOperand(right, arith.Operator), CultureInfo.InvariantCulture);
 
         var result = arith.Operator switch
         {
@@ -99,6 +96,10 @@ internal static class UpdateExpressionEvaluator
 
         return new AttributeValue { N = result.ToString(CultureInfo.InvariantCulture) };
     }
+
+    private static string NumericOperand(AttributeValue operand, string op) =>
+        operand.N ?? throw Validation.Error(
+            $"Invalid UpdateExpression: Incorrect operand type for operator or function; operator or function: {op}, operand type: {ExpressionHelper.GetAttributeType(operand)}");
 
     private static AttributeValue EvaluateIfNotExists(
         IfNotExistsUpdateValue ifne,
@@ -119,9 +120,9 @@ internal static class UpdateExpressionEvaluator
         var first = ResolveUpdateValue(la.First, item, expressionAttributeNames, expressionAttributeValues);
         var second = ResolveUpdateValue(la.Second, item, expressionAttributeNames, expressionAttributeValues);
 
-        var firstList = first.L ?? throw new ArgumentException(
+        var firstList = first.L ?? throw Validation.Error(
             "Invalid UpdateExpression: Incorrect operand type for operator or function; operator or function: list_append, operand type: " + ExpressionHelper.GetAttributeType(first));
-        var secondList = second.L ?? throw new ArgumentException(
+        var secondList = second.L ?? throw Validation.Error(
             "Invalid UpdateExpression: Incorrect operand type for operator or function; operator or function: list_append, operand type: " + ExpressionHelper.GetAttributeType(second));
 
         return new AttributeValue { L = [.. firstList, .. secondList] };
@@ -176,7 +177,7 @@ internal static class UpdateExpressionEvaluator
         {
             // ADD onto an existing attribute of an incompatible type — DynamoDB rejects this
             // rather than silently overwriting or ignoring it.
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "An operand in the update expression has an incorrect data type");
         }
     }

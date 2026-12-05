@@ -31,7 +31,7 @@ internal static class ConditionExpressionEvaluator
             PathOperand path => ExpressionHelper.ResolvePath(item, path.Path, expressionAttributeNames),
             ValueRefOperand valueRef => expressionAttributeValues?.TryGetValue(valueRef.ValueRef, out var v) is true
                 ? v
-                : throw new ArgumentException($"Expression attribute value {valueRef.ValueRef} is not defined"),
+                : throw Validation.Error($"An expression attribute value used in expression is not defined; attribute value: {valueRef.ValueRef}"),
             SizeFunctionOperand sizeOp => EvaluateSize(sizeOp, item, expressionAttributeNames),
             // DynamoDB expressions carry values as :placeholder refs, never as inline literals, so
             // the three arms above are the whole grammar.

@@ -542,6 +542,54 @@ public abstract class ImportTestsBase
         Assert.Equal(1, described.ImportedItemCount);
     }
 
+    // Issues #205 and #206: an item that breaks an item rule PutItem enforces (a malformed number
+    // key, a mistyped or empty index key, an empty key, an empty set, an oversized item) is skipped
+    // and counted, and the import goes on to the next item.
+    [Fact]
+    public async Task Import_Skips_Items_Breaking_Item_Rules()
+    {
+        const string tableName = "ItemRulesImportTable";
+        var oversized = new string('x', 400 * 1024);
+        var source = await WriteExportLayoutAsync(
+            Path.Combine(tempDir, "item-rules"),
+            """{"Item":{"PK":{"S":"pk1"},"SK":{"N":"1"}}}""",
+            """{"Item":{"PK":{"S":"pk2"},"SK":{"N":"abc"}}}""",
+            """{"Item":{"PK":{"S":"pk3"},"SK":{"N":"1"},"GK":{"N":"1"}}}""",
+            """{"Item":{"PK":{"S":"pk4"},"SK":{"N":"1"},"GK":{"S":""}}}""",
+            """{"Item":{"PK":{"S":""},"SK":{"N":"1"}}}""",
+            """{"Item":{"PK":{"S":"pk6"},"SK":{"N":"1"},"tags":{"SS":[]}}}""",
+            "{\"Item\":{\"PK\":{\"S\":\"pk7\"},\"SK\":{\"N\":\"1\"},\"big\":{\"S\":\"" + oversized + "\"}}}",
+            """{"Item":{"PK":{"S":"pk8"},"SK":{"N":"2"},"GK":{"S":"g"}}}""");
+        var request = ImportFrom(source, tableName);
+        request.TableCreationParameters.KeySchema.Add(new KeySchemaElement { AttributeName = "SK", KeyType = KeyType.RANGE });
+        request.TableCreationParameters.AttributeDefinitions.AddRange(
+        [
+            new AttributeDefinition { AttributeName = "SK", AttributeType = ScalarAttributeType.N },
+            new AttributeDefinition { AttributeName = "GK", AttributeType = ScalarAttributeType.S },
+        ]);
+        request.TableCreationParameters.GlobalSecondaryIndexes =
+        [
+            new GlobalSecondaryIndex
+            {
+                IndexName = "GsiIndex",
+                KeySchema = [new KeySchemaElement { AttributeName = "GK", KeyType = KeyType.HASH }],
+                Projection = new Projection { ProjectionType = ProjectionType.ALL },
+            },
+        ];
+
+        var described = await ImportAndDescribeAsync(request);
+
+        Assert.Equal(ImportStatus.FAILED, described.ImportStatus);
+        Assert.Equal("ItemValidationError", described.FailureCode);
+        Assert.Equal(ItemValidationMessage, described.FailureMessage);
+        Assert.Equal(6, described.ErrorCount);
+        Assert.Equal(2, described.ImportedItemCount);
+        Assert.Equal(8, described.ProcessedItemCount);
+
+        var scan = await client.ScanAsync(new ScanRequest { TableName = tableName }, TestContext.Current.CancellationToken);
+        Assert.Equal(["pk1", "pk8"], scan.Items.Select(static i => i["PK"].S).Order());
+    }
+
     // Issue #190: each skipped item is logged, naming the data file and line, in place of the
     // CloudWatch error log real DynamoDB writes.
     [Fact]
@@ -904,6 +952,7 @@ public abstract class ImportTestsBase
         var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
             client.ImportTableAsync(request, TestContext.Current.CancellationToken));
 
+        Assert.Equal("ValidationException", ex.ErrorCode);
         Assert.Equal(expectedMessage, ex.Message);
     }
 

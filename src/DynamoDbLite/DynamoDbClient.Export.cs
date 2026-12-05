@@ -15,7 +15,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableArn);
+        _ = Validation.RequiredName(request.TableArn, "tableArn");
 
         var tableName = SqliteStore.ExtractTableNameFromArn(request.TableArn);
 
@@ -24,9 +24,9 @@ public sealed partial class DynamoDbClient
 
         if (request.ExportFormat is not null
             && request.ExportFormat != ExportFormat.DYNAMODB_JSON)
-            throw new AmazonDynamoDBException("Only DYNAMODB_JSON export format is supported");
+            throw Validation.Error("Only DYNAMODB_JSON export format is supported");
 
-        var s3Bucket = request.S3Bucket ?? throw new AmazonDynamoDBException("S3Bucket is required");
+        var s3Bucket = request.S3Bucket ?? throw Validation.Error("S3Bucket is required");
         var s3Prefix = request.S3Prefix ?? string.Empty;
         var format = "DYNAMODB_JSON";
         var exportArn = ExportHelper.GenerateExportArn(tableName);
@@ -103,7 +103,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.ExportArn);
+        _ = Validation.RequiredName(request.ExportArn, "exportArn");
 
         var row = await store.GetExportRecordAsync(request.ExportArn, cancellationToken)
             ?? throw new ResourceNotFoundException($"Export not found: {request.ExportArn}");

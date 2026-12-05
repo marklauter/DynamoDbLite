@@ -74,11 +74,8 @@ internal static class DynamoDbReservedWords
     {
         if (Words.Contains(name))
         {
-            throw new AmazonDynamoDBException(
-                $"Invalid {expressionKind}: Attribute name is a reserved keyword; reserved keyword: {name}")
-            {
-                ErrorCode = "ValidationException",
-            };
+            throw Validation.Error(
+                $"Invalid {expressionKind}: Attribute name is a reserved keyword; reserved keyword: {name}");
         }
     }
 }

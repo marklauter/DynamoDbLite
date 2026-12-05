@@ -5,8 +5,6 @@ namespace DynamoDbLite.Expressions;
 
 internal static class ConditionExpressionParser
 {
-    private static readonly Tokenizer<DynamoDbToken> Tokenizer = DynamoDbTokenizer.Instance;
-
     // ── Path parsing ───────────────────────────────────────────────────
 
     private static readonly TokenListParser<DynamoDbToken, PathElement> IdentifierPathElement =
@@ -171,9 +169,6 @@ internal static class ConditionExpressionParser
 
     private static readonly TokenListParser<DynamoDbToken, ConditionNode> Root = OrExpr;
 
-    internal static ConditionNode Parse(string expression)
-    {
-        var tokens = Tokenizer.Tokenize(expression);
-        return Root.Parse(tokens);
-    }
+    internal static ConditionNode Parse(string expression) =>
+        ExpressionHelper.Parse(Root, expression, "ConditionExpression");
 }

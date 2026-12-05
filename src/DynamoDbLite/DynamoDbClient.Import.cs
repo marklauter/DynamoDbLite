@@ -17,19 +17,17 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(request.S3BucketSource);
-        ArgumentNullException.ThrowIfNull(request.TableCreationParameters);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableCreationParameters.TableName);
-
-        var tableName = request.TableCreationParameters.TableName;
+        _ = Validation.Required(request.S3BucketSource, "s3BucketSource");
+        _ = Validation.Required(request.TableCreationParameters, "tableCreationParameters");
+        var tableName = Validation.TableName(request.TableCreationParameters.TableName);
         var compression = ValidateInputCompressionType(request.InputCompressionType);
 
         if (request.InputFormat is not null
             && request.InputFormat != InputFormat.DYNAMODB_JSON)
-            throw new AmazonDynamoDBException("Only DYNAMODB_JSON import format is supported");
+            throw Validation.Error("Only DYNAMODB_JSON import format is supported");
 
         var s3Bucket = request.S3BucketSource.S3Bucket
-            ?? throw new AmazonDynamoDBException("S3BucketSource.S3Bucket is required");
+            ?? throw Validation.Error("S3BucketSource.S3Bucket is required");
 
         // Real DynamoDB validates the whole request, table creation parameters included, before
         // it looks at table state or records the import, so an invalid request is rejected with
@@ -238,12 +236,11 @@ public sealed partial class DynamoDbClient
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException
             or ArgumentException or FormatException or NotSupportedException)
         {
-            throw new AmazonDynamoDBException(ex.Message, ex) { ErrorCode = "ValidationException" };
+            throw Validation.Error(ex.Message, ex);
         }
     }
 
-    private static bool IsInvalidItem(Exception ex) =>
-        ex is AmazonDynamoDBException and not ResourceNotFoundException;
+    private static bool IsInvalidItem(Exception ex) => Validation.IsError(ex);
 
     // Real DynamoDB rejects a value outside the InputCompressionType enum at request validation,
     // before any import record exists. Unset means NONE.
@@ -252,11 +249,8 @@ public sealed partial class DynamoDbClient
         var compression = compressionType?.Value ?? ImportDataFile.None;
         return ImportDataFile.Supported.Contains(compression)
             ? compression
-            : throw new AmazonDynamoDBException(
-                $"1 validation error detected: Value '{compression}' at 'inputCompressionType' failed to satisfy constraint: Member must satisfy enum value set: [{string.Join(", ", ImportDataFile.Supported)}]")
-            {
-                ErrorCode = "ValidationException",
-            };
+            : throw Validation.Error(
+                $"1 validation error detected: Value '{compression}' at 'inputCompressionType' failed to satisfy constraint: Member must satisfy enum value set: [{string.Join(", ", ImportDataFile.Supported)}]");
     }
 
     /// <inheritdoc/>
@@ -266,7 +260,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.ImportArn);
+        _ = Validation.RequiredName(request.ImportArn, "importArn");
 
         var row = await store.GetImportRecordAsync(request.ImportArn, cancellationToken)
             ?? throw new ResourceNotFoundException($"Import not found: {request.ImportArn}");

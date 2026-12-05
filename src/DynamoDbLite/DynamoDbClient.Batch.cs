@@ -29,14 +29,14 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(request.RequestItems);
+        _ = Validation.Required(request.RequestItems, "requestItems");
 
         if (request.RequestItems.Count == 0)
-            throw new AmazonDynamoDBException("1 validation error detected: Value at 'requestItems' failed to satisfy constraint: Member must have length greater than or equal to 1");
+            throw Validation.Error("1 validation error detected: Value at 'requestItems' failed to satisfy constraint: Member must have length greater than or equal to 1");
 
-        var totalKeys = request.RequestItems.Values.Sum(static ka => ka.Keys.Count);
+        var totalKeys = request.RequestItems.Values.Sum(static ka => Validation.Required(ka.Keys, "keys").Count);
         if (totalKeys > 100)
-            throw new AmazonDynamoDBException("Too many items requested for the BatchGetItem call");
+            throw Validation.Error("Too many items requested for the BatchGetItem call");
 
         var nowEpoch = SqliteStore.NowEpoch();
 
@@ -59,6 +59,7 @@ public sealed partial class DynamoDbClient
 
             foreach (var key in keysAndAttributes.Keys)
             {
+                ItemValidator.ValidateKey(key, keyInfo);
                 var (pk, sk) = KeyHelper.ExtractKeys(key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
                 allKeys.Add((tableName, pk, sk));
             }
@@ -107,14 +108,14 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(request.RequestItems);
+        _ = Validation.Required(request.RequestItems, "requestItems");
 
         if (request.RequestItems.Count == 0)
-            throw new AmazonDynamoDBException("1 validation error detected: Value at 'requestItems' failed to satisfy constraint: Member must have length greater than or equal to 1");
+            throw Validation.Error("1 validation error detected: Value at 'requestItems' failed to satisfy constraint: Member must have length greater than or equal to 1");
 
-        var totalOps = request.RequestItems.Values.Sum(static writes => writes.Count);
+        var totalOps = request.RequestItems.Values.Sum(static writes => Validation.Required(writes, "writeRequests").Count);
         if (totalOps > maxBatchWriteItems)
-            throw new AmazonDynamoDBException("Too many items requested for the BatchWriteItem call");
+            throw Validation.Error("Too many items requested for the BatchWriteItem call");
 
         var seenKeys = new HashSet<(string, string, string)>(totalOps);
         var operations = new List<BatchWriteOperation>(totalOps);
@@ -132,11 +133,11 @@ public sealed partial class DynamoDbClient
             {
                 if (writeRequest.PutRequest is not null)
                 {
-                    KeyHelper.ValidateKeyTypes(writeRequest.PutRequest.Item, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+                    ItemValidator.ValidateItem(Validation.Required(writeRequest.PutRequest.Item, "item"), keyInfo, metadata.Indexes);
                     var (pk, sk) = KeyHelper.ExtractKeys(writeRequest.PutRequest.Item, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
 
                     if (!seenKeys.Add((tableName, pk, sk)))
-                        throw new AmazonDynamoDBException("Provided list of item keys contains duplicates");
+                        throw Validation.Error("Provided list of item keys contains duplicates");
 
                     var itemJson = AttributeValueSerializer.Serialize(writeRequest.PutRequest.Item);
                     var skNum = ComputeSkNum(sk, keyInfo);
@@ -145,10 +146,11 @@ public sealed partial class DynamoDbClient
                 }
                 else if (writeRequest.DeleteRequest is not null)
                 {
+                    ItemValidator.ValidateKey(Validation.Required(writeRequest.DeleteRequest.Key, "key"), keyInfo);
                     var (pk, sk) = KeyHelper.ExtractKeys(writeRequest.DeleteRequest.Key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
 
                     if (!seenKeys.Add((tableName, pk, sk)))
-                        throw new AmazonDynamoDBException("Provided list of item keys contains duplicates");
+                        throw Validation.Error("Provided list of item keys contains duplicates");
 
                     operations.Add(new BatchWriteOperation(tableName, pk, sk, null, null, null));
                 }

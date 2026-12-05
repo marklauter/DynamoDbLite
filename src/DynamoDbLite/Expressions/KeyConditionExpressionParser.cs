@@ -5,8 +5,6 @@ namespace DynamoDbLite.Expressions;
 
 internal static class KeyConditionExpressionParser
 {
-    private static readonly Tokenizer<DynamoDbToken> Tokenizer = DynamoDbTokenizer.Instance;
-
     // ── Path parsing (top-level identifiers only) ───────────────────
 
     private static readonly TokenListParser<DynamoDbToken, Operand> PathOperand =
@@ -86,9 +84,6 @@ internal static class KeyConditionExpressionParser
     private static readonly TokenListParser<DynamoDbToken, KeyCondition> Root =
         PkAndSk.Try().Or(PkOnly);
 
-    internal static KeyCondition Parse(string expression)
-    {
-        var tokens = Tokenizer.Tokenize(expression);
-        return Root.Parse(tokens);
-    }
+    internal static KeyCondition Parse(string expression) =>
+        ExpressionHelper.Parse(Root, expression, "KeyConditionExpression");
 }

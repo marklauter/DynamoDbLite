@@ -34,7 +34,7 @@ public sealed partial class DynamoDbClient
             merged[tag.Key] = tag.Value;
 
         if (merged.Count > MaxTagsPerResource)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 $"One or more parameter values were invalid: Too many tags: {merged.Count}, maximum is {MaxTagsPerResource}");
 
         await store.SetTagsAsync(tableName,
@@ -87,10 +87,10 @@ public sealed partial class DynamoDbClient
         foreach (var tag in tags)
         {
             if (tag.Key is not null && tag.Key.Length > MaxTagKeyLength)
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Tag key exceeds maximum length of {MaxTagKeyLength}");
             if (tag.Value is not null && tag.Value.Length > MaxTagValueLength)
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Tag value exceeds maximum length of {MaxTagValueLength}");
         }
     }

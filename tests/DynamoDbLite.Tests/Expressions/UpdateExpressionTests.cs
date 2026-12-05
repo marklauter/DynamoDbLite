@@ -281,11 +281,12 @@ public sealed class UpdateExpressionTests
         };
 
         var ast = UpdateExpressionParser.Parse("SET entries = list_append(:val, entries)");
-        var ex = Assert.Throws<ArgumentException>(() =>
+        var ex = Assert.Throws<AmazonDynamoDBException>(() =>
             UpdateExpressionEvaluator.Apply(
                 ast, item, null,
                 new Dictionary<string, AttributeValue> { [":val"] = new() { S = "not-a-list" } }));
 
+        Assert.Equal("ValidationException", ex.ErrorCode);
         Assert.Contains("list_append", ex.Message, StringComparison.Ordinal);
     }
 
@@ -299,11 +300,12 @@ public sealed class UpdateExpressionTests
         };
 
         var ast = UpdateExpressionParser.Parse("SET entries = list_append(entries, :val)");
-        var ex = Assert.Throws<ArgumentException>(() =>
+        var ex = Assert.Throws<AmazonDynamoDBException>(() =>
             UpdateExpressionEvaluator.Apply(
                 ast, item, null,
                 new Dictionary<string, AttributeValue> { [":val"] = new() { N = "42" } }));
 
+        Assert.Equal("ValidationException", ex.ErrorCode);
         Assert.Contains("list_append", ex.Message, StringComparison.Ordinal);
     }
 
@@ -316,7 +318,7 @@ public sealed class UpdateExpressionTests
         };
 
         var ast = UpdateExpressionParser.Parse("SET entries = list_append(:a, :b)");
-        var ex = Assert.Throws<ArgumentException>(() =>
+        var ex = Assert.Throws<AmazonDynamoDBException>(() =>
             UpdateExpressionEvaluator.Apply(
                 ast, item, null,
                 new Dictionary<string, AttributeValue>
@@ -325,6 +327,7 @@ public sealed class UpdateExpressionTests
                     [":b"] = new() { N = "42" },
                 }));
 
+        Assert.Equal("ValidationException", ex.ErrorCode);
         Assert.Contains("list_append", ex.Message, StringComparison.Ordinal);
     }
 
