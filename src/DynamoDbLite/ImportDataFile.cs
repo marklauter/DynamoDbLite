@@ -21,7 +21,7 @@ internal static class ImportDataFile
     private static readonly byte[] GzipMagic = [0x1F, 0x8B];
     private static readonly byte[] ZstdMagic = [0x28, 0xB5, 0x2F, 0xFD];
 
-    [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "Each stream owns the one it wraps; the returned reader owns them all")]
+    [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "Each stream takes ownership of the one it wraps and the returned reader owns the chain; the wrapper constructors do no I/O and throw only on out-of-memory")]
     internal static StreamReader OpenReader(string filePath, string compression)
     {
         // The decompressors read in large chunks of their own, so the file stream is unbuffered
