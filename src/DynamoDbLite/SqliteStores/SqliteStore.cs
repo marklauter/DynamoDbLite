@@ -671,7 +671,7 @@ internal abstract class SqliteStore
             TableStatus = row.Status,
             KeySchema = keySchema,
             AttributeDefinitions = attributeDefinitions,
-            // Throughput never changes after creation, so AWS omits LastIncrease/LastDecreaseDateTime.
+            // UpdateTable ignores ProvisionedThroughput, so it never changes and AWS omits LastIncrease/LastDecreaseDateTime.
             ProvisionedThroughput = new ProvisionedThroughputDescription
             {
                 ReadCapacityUnits = throughput?.ReadCapacityUnits ?? 0,

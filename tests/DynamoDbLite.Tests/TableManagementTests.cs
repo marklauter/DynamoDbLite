@@ -320,12 +320,11 @@ public sealed class TableManagementTests
     // ── ProvisionedThroughputDescription ────────────────────────────────
 
     [Theory]
-    [InlineData(StoreType.DdbLiteFile, 10L, 20L, 10L, 20L)]
-    [InlineData(StoreType.DdbLite, 10L, 20L, 10L, 20L)]
-    [InlineData(StoreType.DdbLiteFile, null, null, 0L, 0L)]
-    [InlineData(StoreType.DdbLite, null, null, 0L, 0L)]
-    public async Task TableDescription_unchanged_throughput_omits_change_dates(
-        StoreType st, long? rcu, long? wcu, long expectedRcu, long expectedWcu)
+    [InlineData(StoreType.DdbLiteFile, 10L, 20L)]
+    [InlineData(StoreType.DdbLite, 10L, 20L)]
+    [InlineData(StoreType.DdbLiteFile, null, null)]
+    [InlineData(StoreType.DdbLite, null, null)]
+    public async Task TableDescription_unchanged_throughput_omits_change_dates(StoreType st, long? rcu, long? wcu)
     {
         var client = Client(st);
         var ct = TestContext.Current.CancellationToken;
@@ -356,8 +355,8 @@ public sealed class TableManagementTests
             Assert.Null(throughput.LastIncreaseDateTime);
             Assert.Null(throughput.LastDecreaseDateTime);
             Assert.Equal(0L, throughput.NumberOfDecreasesToday);
-            Assert.Equal(expectedRcu, throughput.ReadCapacityUnits);
-            Assert.Equal(expectedWcu, throughput.WriteCapacityUnits);
+            Assert.Equal(rcu ?? 0, throughput.ReadCapacityUnits);
+            Assert.Equal(wcu ?? 0, throughput.WriteCapacityUnits);
         }
     }
 
