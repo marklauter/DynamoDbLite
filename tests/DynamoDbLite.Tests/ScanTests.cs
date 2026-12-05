@@ -139,6 +139,29 @@ public sealed class ScanTests
         Assert.Equal(3, response.Count);
     }
 
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
+    public async Task ScanAsync_FilterExpression_MismatchedTypeComparison_MatchesNothing(StoreType st)
+    {
+        var client = Client(st);
+        await SeedItemsAsync(client, 3);
+
+        var response = await client.ScanAsync(new ScanRequest
+        {
+            TableName = TestTableName,
+            FilterExpression = "#n < :num OR #n BETWEEN :num AND :num",
+            ExpressionAttributeNames = new Dictionary<string, string> { ["#n"] = "name" },
+            ExpressionAttributeValues = new Dictionary<string, AttributeValue>
+            {
+                [":num"] = new() { N = "5" }
+            }
+        }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, response.ScannedCount);
+        Assert.Equal(0, response.Count);
+    }
+
     // ── ProjectionExpression ────────────────────────────────────────
 
     [Theory]

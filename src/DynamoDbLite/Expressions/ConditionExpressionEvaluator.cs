@@ -66,7 +66,7 @@ internal static class ConditionExpressionEvaluator
     private static ReadOnlySpan<byte> GetSpan(MemoryStream ms) =>
         ms.TryGetBuffer(out var segment) ? segment.AsSpan() : ms.ToArray(); // defensive: streams created via ReadableStream always expose buffer
 
-    private static int CompareValues(AttributeValue? left, AttributeValue? right) =>
+    private static int? CompareValues(AttributeValue? left, AttributeValue? right) =>
         (left, right) switch
         {
             (null, _) or (_, null) => throw new ArgumentException("Cannot compare null attribute values"),
@@ -74,7 +74,7 @@ internal static class ConditionExpressionEvaluator
             ({ N: not null }, { N: not null }) => decimal.Parse(left.N, CultureInfo.InvariantCulture)
                 .CompareTo(decimal.Parse(right.N, CultureInfo.InvariantCulture)),
             ({ B: not null }, { B: not null }) => GetSpan(left.B).SequenceCompareTo(GetSpan(right.B)),
-            _ => throw new ArgumentException("Cannot compare values of different or unsupported types")
+            _ => null
         };
 
     private static bool ValuesEqual(AttributeValue? left, AttributeValue? right) =>

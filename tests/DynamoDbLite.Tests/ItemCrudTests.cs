@@ -192,6 +192,30 @@ public sealed class ItemCrudTests
             }, TestContext.Current.CancellationToken));
     }
 
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
+    public async Task PutItemAsync_ConditionExpression_MismatchedTypeComparison_ThrowsConditionalCheckFailedException(StoreType st)
+    {
+        var client = Client(st);
+        _ = await PutTestItemAsync(client, "USER#101", "PROFILE", "Existing");
+
+        _ = await Assert.ThrowsAsync<ConditionalCheckFailedException>(() =>
+            client.PutItemAsync(new PutItemRequest
+            {
+                TableName = TestTableName,
+                Item = new Dictionary<string, AttributeValue>
+                {
+                    ["PK"] = new() { S = "USER#101" },
+                    ["SK"] = new() { S = "PROFILE" },
+                    ["name"] = new() { S = "Should Fail" }
+                },
+                ConditionExpression = "#n < :num",
+                ExpressionAttributeNames = new Dictionary<string, string> { ["#n"] = "name" },
+                ExpressionAttributeValues = new Dictionary<string, AttributeValue> { [":num"] = new() { N = "5" } }
+            }, TestContext.Current.CancellationToken));
+    }
+
     // ── GetItemAsync ───────────────────────────────────────────────────
 
     [Theory]
