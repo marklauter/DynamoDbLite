@@ -25,15 +25,30 @@ public sealed partial class DynamoDbClient
         var tableName = request.TableCreationParameters.TableName;
         var compression = ValidateInputCompressionType(request.InputCompressionType);
 
-        if (await store.TableExistsAsync(tableName, cancellationToken))
-            throw new ResourceInUseException($"Table already exists: {tableName}");
-
         if (request.InputFormat is not null
             && request.InputFormat != InputFormat.DYNAMODB_JSON)
             throw new AmazonDynamoDBException("Only DYNAMODB_JSON import format is supported");
 
         var s3Bucket = request.S3BucketSource.S3Bucket
             ?? throw new AmazonDynamoDBException("S3BucketSource.S3Bucket is required");
+
+        // Real DynamoDB validates the whole request, table creation parameters included, before
+        // it looks at table state or records the import, so an invalid request is rejected with
+        // its validation error even when the table exists, and leaves no import record behind.
+        var tableParams = request.TableCreationParameters;
+        var createTableRequest = new CreateTableRequest
+        {
+            TableName = tableParams.TableName,
+            KeySchema = tableParams.KeySchema,
+            AttributeDefinitions = tableParams.AttributeDefinitions,
+            ProvisionedThroughput = tableParams.ProvisionedThroughput,
+            GlobalSecondaryIndexes = tableParams.GlobalSecondaryIndexes,
+        };
+        _ = ValidateTableDefinition(createTableRequest);
+
+        if (await store.TableExistsAsync(tableName, cancellationToken))
+            throw new ResourceInUseException($"Table already exists: {tableName}");
+
         var s3KeyPrefix = request.S3BucketSource.S3KeyPrefix ?? string.Empty;
         var format = "DYNAMODB_JSON";
         var importArn = ExportHelper.GenerateImportArn(tableName);
@@ -47,15 +62,7 @@ public sealed partial class DynamoDbClient
 
         // Create the table before importing into it, so another caller cannot create the same
         // table between the check and the creation.
-        var tableParams = request.TableCreationParameters;
-        _ = await CreateTableAsync(new CreateTableRequest
-        {
-            TableName = tableParams.TableName,
-            KeySchema = tableParams.KeySchema,
-            AttributeDefinitions = tableParams.AttributeDefinitions,
-            ProvisionedThroughput = tableParams.ProvisionedThroughput,
-            GlobalSecondaryIndexes = tableParams.GlobalSecondaryIndexes,
-        }, cancellationToken);
+        _ = await CreateTableAsync(createTableRequest, cancellationToken);
 
         // Real DynamoDB completes the import server-side after responding, so the response always
         // reports IN_PROGRESS and the caller polls DescribeImport for the terminal status. There is
