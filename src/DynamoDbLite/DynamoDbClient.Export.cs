@@ -162,7 +162,7 @@ public sealed partial class DynamoDbClient
             ItemCount = row.ItemCount ?? 0,
             BilledSizeBytes = row.BilledSize ?? 0,
             StartTime = Timestamp.Parse(row.StartTime),
-            EndTime = row.EndTime is not null ? Timestamp.Parse(row.EndTime) : null,
+            EndTime = Timestamp.ParseOptional(row.EndTime),
             FailureCode = row.FailureCode,
             FailureMessage = row.FailureMessage,
             ClientToken = row.ClientToken

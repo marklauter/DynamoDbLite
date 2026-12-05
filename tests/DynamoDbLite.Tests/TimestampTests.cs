@@ -5,42 +5,15 @@ using DynamoDbLite.Tests.Fixtures;
 namespace DynamoDbLite.Tests;
 
 // The SDK unmarshals timestamps as UTC with millisecond precision, so the client returns them the same way.
-public abstract class TimestampTestsBase
-    : IAsyncLifetime
+public sealed class TimestampTests
+    : DynamoDbClientFixture
 {
-    protected DynamoDbClient client = null!;
-
-    protected abstract DynamoDbClient CreateClient();
-
     private readonly string tempDir = Path.Combine(Path.GetTempPath(), $"dynamo_timestamp_test_{Guid.NewGuid():N}");
+    private readonly DateTime before = TruncateToMilliseconds(DateTime.UtcNow);
 
-    private const string TableName = "TimestampTable";
-    private const string TableArn = "arn:aws:dynamodb:local:000000000000:table/TimestampTable";
-
-    private DateTime before;
-
-    public async ValueTask InitializeAsync()
+    public override async ValueTask DisposeAsync()
     {
-        client = CreateClient();
-        before = TruncateToMilliseconds(DateTime.UtcNow);
-        _ = await client.CreateTableAsync(new CreateTableRequest
-        {
-            TableName = TableName,
-            KeySchema = [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
-            AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
-            ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5, WriteCapacityUnits = 5 }
-        }, TestContext.Current.CancellationToken);
-
-        _ = await client.PutItemAsync(new PutItemRequest
-        {
-            TableName = TableName,
-            Item = new Dictionary<string, AttributeValue> { ["PK"] = new() { S = "pk1" } }
-        }, TestContext.Current.CancellationToken);
-    }
-
-    public virtual ValueTask DisposeAsync()
-    {
-        client.Dispose();
+        await base.DisposeAsync();
         try
         {
             if (Directory.Exists(tempDir))
@@ -50,9 +23,6 @@ public abstract class TimestampTestsBase
         {
             // best-effort cleanup
         }
-
-        GC.SuppressFinalize(this);
-        return ValueTask.CompletedTask;
     }
 
     private static DateTime TruncateToMilliseconds(DateTime value) =>
@@ -67,47 +37,57 @@ public abstract class TimestampTestsBase
         Assert.InRange(value.Value, before, after);
     }
 
-    [Fact]
-    public async Task TableDescription_Timestamps_Are_Utc()
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
+    public async Task TableDescription_Timestamps_Are_Utc(StoreType st)
     {
-        var described = await client.DescribeTableAsync(TableName, TestContext.Current.CancellationToken);
-        var table = described.Table;
+        var client = Client(st);
+        var ct = TestContext.Current.CancellationToken;
+        var created = await client.CreateTableAsync(new CreateTableRequest
+        {
+            TableName = TestTableName,
+            KeySchema = [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
+            AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
+            ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5, WriteCapacityUnits = 5 }
+        }, ct);
+        AssertUtcInstant(created.TableDescription.CreationDateTime);
+
+        var table = (await client.DescribeTableAsync(TestTableName, ct)).Table;
         AssertUtcInstant(table.CreationDateTime);
         AssertUtcInstant(table.ProvisionedThroughput.LastIncreaseDateTime);
         AssertUtcInstant(table.ProvisionedThroughput.LastDecreaseDateTime);
 
-        var deleted = await client.DeleteTableAsync(TableName, TestContext.Current.CancellationToken);
+        var deleted = await client.DeleteTableAsync(TestTableName, ct);
         AssertUtcInstant(deleted.TableDescription.CreationDateTime);
     }
 
-    [Fact]
-    public async Task CreateTable_Response_CreationDateTime_Is_Utc()
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
+    public async Task Export_And_Import_Timestamps_Are_Utc(StoreType st)
     {
-        var created = await client.CreateTableAsync(new CreateTableRequest
+        var client = Client(st);
+        var ct = TestContext.Current.CancellationToken;
+        await CreateHashOnlyTableAsync(client, TestTableName, ct);
+        _ = await client.PutItemAsync(new PutItemRequest
         {
-            TableName = "Other",
-            KeySchema = [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
-            AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }]
-        }, TestContext.Current.CancellationToken);
+            TableName = TestTableName,
+            Item = new Dictionary<string, AttributeValue> { ["PK"] = new() { S = "pk1" } }
+        }, ct);
 
-        AssertUtcInstant(created.TableDescription.CreationDateTime);
-    }
-
-    [Fact]
-    public async Task Export_And_Import_Timestamps_Are_Utc()
-    {
         var exported = await client.ExportTableToPointInTimeAsync(new ExportTableToPointInTimeRequest
         {
-            TableArn = TableArn,
+            TableArn = $"arn:aws:dynamodb:local:000000000000:table/{TestTableName}",
             S3Bucket = tempDir,
             ExportFormat = ExportFormat.DYNAMODB_JSON
-        }, TestContext.Current.CancellationToken);
+        }, ct);
         AssertUtcInstant(exported.ExportDescription.StartTime);
 
         var export = (await client.DescribeExportAsync(new DescribeExportRequest
         {
             ExportArn = exported.ExportDescription.ExportArn
-        }, TestContext.Current.CancellationToken)).ExportDescription;
+        }, ct)).ExportDescription;
         Assert.Equal(ExportStatus.COMPLETED, export.ExportStatus);
         AssertUtcInstant(export.StartTime);
         AssertUtcInstant(export.EndTime);
@@ -118,47 +98,23 @@ public abstract class TimestampTestsBase
             InputFormat = InputFormat.DYNAMODB_JSON,
             TableCreationParameters = new TableCreationParameters
             {
-                TableName = "ImportedTable",
+                TableName = SecondTableName,
                 KeySchema = [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
                 AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }]
             }
-        }, TestContext.Current.CancellationToken);
+        }, ct);
         AssertUtcInstant(imported.ImportTableDescription.StartTime);
 
         var import = (await client.DescribeImportAsync(new DescribeImportRequest
         {
             ImportArn = imported.ImportTableDescription.ImportArn
-        }, TestContext.Current.CancellationToken)).ImportTableDescription;
+        }, ct)).ImportTableDescription;
         Assert.Equal(ImportStatus.COMPLETED, import.ImportStatus);
         AssertUtcInstant(import.StartTime);
         AssertUtcInstant(import.EndTime);
 
-        var summary = Assert.Single((await client.ListImportsAsync(new ListImportsRequest(),
-            TestContext.Current.CancellationToken)).ImportSummaryList);
+        var summary = Assert.Single((await client.ListImportsAsync(new ListImportsRequest(), ct)).ImportSummaryList);
         AssertUtcInstant(summary.StartTime);
         AssertUtcInstant(summary.EndTime);
-    }
-}
-
-public sealed class InMemoryTimestampTests : TimestampTestsBase
-{
-    protected override DynamoDbClient CreateClient() =>
-        new(new DynamoDbLiteOptions($"Data Source=Test_{Guid.NewGuid():N};Mode=Memory;Cache=Shared"));
-}
-
-public sealed class FileBasedTimestampTests : TimestampTestsBase
-{
-    private string? dbPath;
-
-    protected override DynamoDbClient CreateClient()
-    {
-        dbPath = FileBasedTestHelper.NewDbPath();
-        return FileBasedTestHelper.CreateFileBasedClient(dbPath);
-    }
-
-    public override async ValueTask DisposeAsync()
-    {
-        await base.DisposeAsync();
-        FileBasedTestHelper.Cleanup(dbPath);
     }
 }

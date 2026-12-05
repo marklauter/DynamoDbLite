@@ -304,7 +304,7 @@ public sealed partial class DynamoDbClient
             S3BucketSource = new S3BucketSource { S3Bucket = r.S3Bucket, S3KeyPrefix = r.S3KeyPrefix },
             InputFormat = r.InputFormat,
             StartTime = Timestamp.Parse(r.StartTime),
-            EndTime = r.EndTime is not null ? Timestamp.Parse(r.EndTime) : null
+            EndTime = Timestamp.ParseOptional(r.EndTime)
         }).ToList();
 
         var nextToken = hasMore ? rows[^1].ImportArn : null;
@@ -334,7 +334,7 @@ public sealed partial class DynamoDbClient
             ProcessedSizeBytes = row.ProcessedBytes ?? 0,
             ErrorCount = row.ErrorCount ?? 0,
             StartTime = Timestamp.Parse(row.StartTime),
-            EndTime = row.EndTime is not null ? Timestamp.Parse(row.EndTime) : null,
+            EndTime = Timestamp.ParseOptional(row.EndTime),
             FailureCode = row.FailureCode,
             FailureMessage = row.FailureMessage,
             ClientToken = row.ClientToken

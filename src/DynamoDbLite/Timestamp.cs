@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 
 namespace DynamoDbLite;
@@ -11,6 +12,9 @@ internal static class Timestamp
     {
         var parsed = DateTime.Parse(
             value, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
-        return new DateTime(parsed.Ticks - (parsed.Ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);
+        return parsed.AddTicks(-(parsed.Ticks % TimeSpan.TicksPerMillisecond));
     }
+
+    [return: NotNullIfNotNull(nameof(value))]
+    internal static DateTime? ParseOptional(string? value) => value is null ? null : Parse(value);
 }
