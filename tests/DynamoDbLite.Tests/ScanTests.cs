@@ -150,11 +150,12 @@ public sealed class ScanTests
         var response = await client.ScanAsync(new ScanRequest
         {
             TableName = TestTableName,
-            FilterExpression = "#n < :num OR #n BETWEEN :num AND :num",
+            FilterExpression = "#n < :num OR #n BETWEEN :str AND :num",
             ExpressionAttributeNames = new Dictionary<string, string> { ["#n"] = "name" },
             ExpressionAttributeValues = new Dictionary<string, AttributeValue>
             {
-                [":num"] = new() { N = "5" }
+                [":num"] = new() { N = "5" },
+                [":str"] = new() { S = "A" }
             }
         }, TestContext.Current.CancellationToken);
 
