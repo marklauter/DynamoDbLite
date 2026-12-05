@@ -298,7 +298,7 @@ internal abstract class SqliteStore
         List<IndexDefinition>? lsiDefinitions,
         CancellationToken cancellationToken = default)
     {
-        var now = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        var now = Timestamp.Now();
         var keySchemaJson = JsonSerializer.Serialize(keySchema.Select(static k =>
             new { k.AttributeName, KeyType = k.KeyType.Value }).ToList());
         var attrDefsJson = JsonSerializer.Serialize(attributeDefinitions.Select(static a =>
@@ -661,7 +661,7 @@ internal abstract class SqliteStore
         var keySchema = DeserializeKeySchema(row.KeySchemaJson);
         var attributeDefinitions = DeserializeAttributeDefinitions(row.AttributeDefinitionsJson);
         var throughput = DeserializeProvisionedThroughput(row.ProvisionedThroughputJson);
-        var createdAt = DateTime.Parse(row.CreatedAt, CultureInfo.InvariantCulture);
+        var createdAt = Timestamp.Parse(row.CreatedAt);
         var gsiDefs = DeserializeIndexDefinitions(row.GlobalSecondaryIndexesJson);
         var lsiDefs = DeserializeIndexDefinitions(row.LocalSecondaryIndexesJson);
 

@@ -3,7 +3,6 @@ using Amazon.DynamoDBv2.Model;
 using DynamoDbLite.SqliteStores;
 using DynamoDbLite.SqliteStores.Models;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 
 namespace DynamoDbLite;
 
@@ -31,7 +30,7 @@ public sealed partial class DynamoDbClient
         var s3Prefix = request.S3Prefix ?? string.Empty;
         var format = "DYNAMODB_JSON";
         var exportArn = ExportHelper.GenerateExportArn(tableName);
-        var startTime = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        var startTime = Timestamp.Now();
 
         await store.CreateExportRecordAsync(
             exportArn, tableName, format, s3Bucket, s3Prefix, startTime, request.ClientToken, cancellationToken);
@@ -52,7 +51,7 @@ public sealed partial class DynamoDbClient
                 ExportFormat = ExportFormat.DYNAMODB_JSON,
                 S3Bucket = s3Bucket,
                 S3Prefix = s3Prefix,
-                StartTime = DateTime.Parse(startTime, CultureInfo.InvariantCulture)
+                StartTime = Timestamp.Parse(startTime)
             },
             HttpStatusCode = System.Net.HttpStatusCode.OK
         };
@@ -72,7 +71,7 @@ public sealed partial class DynamoDbClient
             _ = Directory.CreateDirectory(exportDir);
 
             var (itemCount, billedSize) = await ExportHelper.WriteDataFilesAsync(dataDir, items);
-            var endTime = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+            var endTime = Timestamp.Now();
 
             await ExportHelper.WriteManifestAsync(
                 exportDir, exportArn, tableName, itemCount, billedSize, startTime, endTime, format);
@@ -86,7 +85,7 @@ public sealed partial class DynamoDbClient
             LogExportFailed(ex, exportArn);
             try
             {
-                var endTime = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                var endTime = Timestamp.Now();
                 await store.UpdateExportStatusAsync(
                     exportArn, "FAILED", endTime, null, null, null, "INTERNAL_ERROR", ex.Message);
             }
@@ -162,8 +161,8 @@ public sealed partial class DynamoDbClient
             ExportManifest = row.ExportManifest,
             ItemCount = row.ItemCount ?? 0,
             BilledSizeBytes = row.BilledSize ?? 0,
-            StartTime = DateTime.Parse(row.StartTime, CultureInfo.InvariantCulture),
-            EndTime = row.EndTime is not null ? DateTime.Parse(row.EndTime, CultureInfo.InvariantCulture) : null,
+            StartTime = Timestamp.Parse(row.StartTime),
+            EndTime = Timestamp.ParseOptional(row.EndTime),
             FailureCode = row.FailureCode,
             FailureMessage = row.FailureMessage,
             ClientToken = row.ClientToken
