@@ -5,8 +5,6 @@ namespace DynamoDbLite.Expressions;
 
 internal static class UpdateExpressionParser
 {
-    private static readonly Tokenizer<DynamoDbToken> Tokenizer = DynamoDbTokenizer.Instance;
-
     // ── Path parsing ───────────────────────────────────────────────────
 
     private static readonly TokenListParser<DynamoDbToken, PathElement> IdentifierPathElement =
@@ -132,9 +130,6 @@ internal static class UpdateExpressionParser
         from deletes in DeleteClause.OptionalOrDefault([])
         select new UpdateExpression(sets, removes, adds, deletes);
 
-    internal static UpdateExpression Parse(string expression)
-    {
-        var tokens = Tokenizer.Tokenize(expression);
-        return Root.Parse(tokens);
-    }
+    internal static UpdateExpression Parse(string expression) =>
+        ExpressionHelper.Parse(Root, expression, "UpdateExpression");
 }

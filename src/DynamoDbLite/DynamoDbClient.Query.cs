@@ -13,7 +13,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         // Support legacy KeyConditions by converting to KeyConditionExpression
         if (string.IsNullOrWhiteSpace(request.KeyConditionExpression) && request.KeyConditions is { Count: > 0 })
@@ -23,13 +23,16 @@ public sealed partial class DynamoDbClient
         if (string.IsNullOrEmpty(request.FilterExpression) && request.QueryFilter is { Count: > 0 })
             ConvertQueryFilterToExpression(request);
 
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.KeyConditionExpression);
+        if (string.IsNullOrWhiteSpace(request.KeyConditionExpression))
+            throw Validation.Error("Either the KeyConditions or KeyConditionExpression parameter must be specified in the request.");
+
+        ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
 
         var nowEpoch = SqliteStore.NowEpoch();
 
         // Validate table exists
         var tableKeyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         if (!string.IsNullOrEmpty(request.IndexName))
             return await QueryIndexAsync(request, tableKeyInfo, nowEpoch, cancellationToken);
@@ -115,14 +118,14 @@ public sealed partial class DynamoDbClient
         CancellationToken cancellationToken)
     {
         var indexKeyInfo = await store.GetIndexKeySchemaAsync(request.TableName, request.IndexName, cancellationToken)
-            ?? throw new AmazonDynamoDBException($"The table does not have the specified index: {request.IndexName}");
+            ?? throw Validation.Error($"The table does not have the specified index: {request.IndexName}");
 
         // Determine if this is a GSI (for ConsistentRead validation)
         var allIndexes = await store.GetIndexDefinitionsAsync(request.TableName, cancellationToken);
         var indexDef = allIndexes.First(i => i.IndexName == request.IndexName);
 
         if (indexDef.IsGlobal && request.ConsistentRead is true)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "Consistent reads are not supported on global secondary indexes");
 
         var keyCondition = Expressions.KeyConditionExpressionParser.Parse(request.KeyConditionExpression);

@@ -1,6 +1,5 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
-using DynamoDbLite.Expressions;
 using DynamoDbLite.SqliteStores;
 using DynamoDbLite.SqliteStores.Models;
 using System.Net;
@@ -16,14 +15,14 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(request.TransactItems);
+        _ = Validation.Required(request.TransactItems, "transactItems");
 
         if (request.TransactItems.Count == 0)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "1 validation error detected: Value at 'transactItems' failed to satisfy constraint: Member must have length greater than or equal to 1");
 
         if (request.TransactItems.Count > MaxTransactItems)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 $"1 validation error detected: Value at 'transactItems' failed to satisfy constraint: Member must have length less than or equal to {MaxTransactItems}");
 
         // Idempotency: check token cache
@@ -37,7 +36,7 @@ public sealed partial class DynamoDbClient
 
         var actions = request.TransactItems;
         var seenKeys = new HashSet<(string, string, string)>(actions.Count);
-        var keyInfoByTable = new Dictionary<string, KeySchemaInfo>();
+        var metadataByTable = new Dictionary<string, TableMetadata>();
         var resolvedActions = new List<ResolvedTransactWriteAction>(actions.Count);
 
         for (var i = 0; i < actions.Count; i++)
@@ -49,30 +48,36 @@ public sealed partial class DynamoDbClient
                 + (item.ConditionCheck is not null ? 1 : 0);
 
             if (actionCount != 1)
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     "TransactItems can only contain one of ConditionCheck, Put, Update or Delete");
 
             var extracted = ExtractTransactWriteAction(item);
+            _ = Validation.Required(extracted.TableName, "tableName");
+            ItemValidator.ValidateExpressionAttributeValues(extracted.ExpressionAttributeValues);
 
             if (extracted.ActionType is TransactActionType.Update
                 && string.IsNullOrEmpty(extracted.UpdateExpression))
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     "One or more parameter values are not valid. An UpdateExpression is required for the Update action.");
 
-            if (!keyInfoByTable.TryGetValue(extracted.TableName, out var keyInfo))
+            if (!metadataByTable.TryGetValue(extracted.TableName, out var metadata))
             {
-                keyInfo = await store.GetKeySchemaAsync(extracted.TableName, cancellationToken)
-                    ?? throw new ResourceNotFoundException(
-                        $"Requested resource not found: Table: {extracted.TableName} not found");
-                keyInfoByTable[extracted.TableName] = keyInfo;
+                var tableKeyInfo = await store.GetKeySchemaAsync(extracted.TableName, cancellationToken)
+                    ?? throw Validation.TableNotFound(extracted.TableName);
+                metadata = new TableMetadata(
+                    tableKeyInfo,
+                    await store.GetTtlAttributeNameAsync(extracted.TableName, cancellationToken),
+                    await store.GetIndexDefinitionsAsync(extracted.TableName, cancellationToken));
+                metadataByTable[extracted.TableName] = metadata;
             }
 
-            var keyDict = extracted.Item ?? extracted.Key!;
-            KeyHelper.ValidateKeyTypes(keyDict, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
-            var (pk, sk) = KeyHelper.ExtractKeys(keyDict, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+            var keyInfo = metadata.KeyInfo;
+            var (pk, sk) = extracted.ActionType is TransactActionType.Put
+                ? ItemValidator.ValidateItemExceptIndexKeyTypes(Validation.Required(extracted.Item, "item"), keyInfo, metadata.Indexes)
+                : ItemValidator.ValidateKey(Validation.Required(extracted.Key, "key"), keyInfo);
 
             if (!seenKeys.Add((extracted.TableName, pk, sk)))
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     "Transaction request cannot include multiple operations on one item");
 
             resolvedActions.Add(new ResolvedTransactWriteAction(
@@ -110,7 +115,6 @@ public sealed partial class DynamoDbClient
         }
 
         var cancellationReasons = new CancellationReason[actions.Count];
-        var anyFailed = false;
 
         for (var i = 0; i < resolvedActions.Count; i++)
         {
@@ -136,7 +140,6 @@ public sealed partial class DynamoDbClient
             }
             else
             {
-                anyFailed = true;
                 cancellationReasons[i] = new CancellationReason
                 {
                     Code = "ConditionalCheckFailed",
@@ -149,11 +152,7 @@ public sealed partial class DynamoDbClient
             }
         }
 
-        if (anyFailed)
-            throw new TransactionCanceledException("Transaction cancelled, precondition failed.")
-            {
-                CancellationReasons = [.. cancellationReasons]
-            };
+        ThrowIfCancelled(cancellationReasons);
 
         var computedItems = new Dictionary<string, AttributeValue>?[actions.Count];
 
@@ -175,7 +174,7 @@ public sealed partial class DynamoDbClient
                 foreach (var key in ra.KeyInfo.KeySchema)
                 {
                     if (modifiedKeys.Contains(key.AttributeName))
-                        throw new AmazonDynamoDBException(
+                        throw Validation.Error(
                             $"One or more parameter values were invalid: Cannot update attribute {key.AttributeName}. This attribute is part of the key");
                 }
 
@@ -187,8 +186,28 @@ public sealed partial class DynamoDbClient
             }
         }
 
+        // DynamoDB cancels the transaction, rather than rejecting the request, when a written item
+        // mistypes an index key.
+        var validationReasons = new CancellationReason[actions.Count];
+        for (var i = 0; i < resolvedActions.Count; i++)
+        {
+            var ra = resolvedActions[i];
+            validationReasons[i] = computedItems[i] is { } written
+                && ItemValidator.FindIndexKeyTypeMismatch(written, ra.KeyInfo.AttributeDefinitions, metadataByTable[ra.TableName].Indexes) is { } mismatch
+                ? new CancellationReason { Code = "ValidationError", Message = mismatch }
+                : new CancellationReason { Code = "None" };
+        }
+
+        ThrowIfCancelled(validationReasons);
+
+        for (var i = 0; i < resolvedActions.Count; i++)
+        {
+            var ra = resolvedActions[i];
+            if (ra.ActionType is TransactActionType.Update)
+                ItemValidator.ValidateUpdatedItemExceptIndexKeyTypes(computedItems[i]!, metadataByTable[ra.TableName].Indexes);
+        }
+
         var operations = new List<TransactWriteOperation>(resolvedActions.Count);
-        var ttlConfigByTable = new Dictionary<string, string?>();
 
         for (var i = 0; i < resolvedActions.Count; i++)
         {
@@ -203,12 +222,7 @@ public sealed partial class DynamoDbClient
             }
             else
             {
-                if (!ttlConfigByTable.TryGetValue(ra.TableName, out var ttlAttr))
-                {
-                    ttlAttr = await store.GetTtlAttributeNameAsync(ra.TableName, cancellationToken);
-                    ttlConfigByTable[ra.TableName] = ttlAttr;
-                }
-
+                var ttlAttr = metadataByTable[ra.TableName].TtlAttributeName;
                 var itemToWrite = computedItems[i]!;
                 double? ttlEpoch = ttlAttr is not null && TtlEpochParser.TryParse(itemToWrite, ttlAttr, out var epoch) ? epoch : null;
                 var itemJson = AttributeValueSerializer.Serialize(itemToWrite);
@@ -223,11 +237,11 @@ public sealed partial class DynamoDbClient
 
         foreach (var tableName in affectedTables)
         {
-            var indexes = await store.GetIndexDefinitionsAsync(tableName, cancellationToken);
-            if (indexes.Count > 0)
+            var metadata = metadataByTable[tableName];
+            if (metadata.Indexes.Count > 0)
             {
                 indexInfoByTable ??= [];
-                indexInfoByTable[tableName] = (indexes, keyInfoByTable[tableName].AttributeDefinitions);
+                indexInfoByTable[tableName] = (metadata.Indexes, metadata.KeyInfo.AttributeDefinitions);
             }
         }
 
@@ -252,14 +266,14 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(request.TransactItems);
+        _ = Validation.Required(request.TransactItems, "transactItems");
 
         if (request.TransactItems.Count == 0)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "1 validation error detected: Value at 'transactItems' failed to satisfy constraint: Member must have length greater than or equal to 1");
 
         if (request.TransactItems.Count > MaxTransactItems)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 $"1 validation error detected: Value at 'transactItems' failed to satisfy constraint: Member must have length less than or equal to {MaxTransactItems}");
 
         var nowEpoch = SqliteStore.NowEpoch();
@@ -268,14 +282,12 @@ public sealed partial class DynamoDbClient
 
         foreach (var transactItem in request.TransactItems)
         {
-            ArgumentNullException.ThrowIfNull(transactItem.Get);
-            ArgumentException.ThrowIfNullOrWhiteSpace(transactItem.Get.TableName);
-            ArgumentNullException.ThrowIfNull(transactItem.Get.Key);
+            var get = Validation.Required(transactItem.Get, "get");
+            _ = Validation.Required(get.TableName, "tableName");
+            _ = Validation.Required(get.Key, "key");
 
-            var get = transactItem.Get;
             var keyInfo = await store.GetKeySchemaAsync(get.TableName, cancellationToken)
-                ?? throw new ResourceNotFoundException(
-                    $"Requested resource not found: Table: {get.TableName} not found");
+                ?? throw Validation.TableNotFound(get.TableName);
 
             // Parse the projection expression upfront so a malformed expression throws ValidationException
             // before any item lookup, matching GetItem behavior and real DynamoDB's validation order.
@@ -287,7 +299,7 @@ public sealed partial class DynamoDbClient
             if (cleanedTables.Add(get.TableName))
                 await CleanupExpiredItemsSafeAsync(get.TableName, cancellationToken);
 
-            var (pk, sk) = KeyHelper.ExtractKeys(get.Key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+            var (pk, sk) = ItemValidator.ValidateKey(get.Key, keyInfo);
             var itemJson = await store.GetItemAsync(get.TableName, pk, sk, nowEpoch, cancellationToken);
 
             if (itemJson is not null)
@@ -309,6 +321,19 @@ public sealed partial class DynamoDbClient
         {
             Responses = responses,
             HttpStatusCode = HttpStatusCode.OK
+        };
+    }
+
+    // Throws when any action has a reason other than None, with DynamoDB's message.
+    private static void ThrowIfCancelled(CancellationReason[] reasons)
+    {
+        if (Array.TrueForAll(reasons, static r => r.Code == "None"))
+            return;
+
+        throw new TransactionCanceledException(
+            $"Transaction cancelled, please refer cancellation reasons for specific reasons [{string.Join(", ", reasons.Select(static r => r.Code))}]")
+        {
+            CancellationReasons = [.. reasons]
         };
     }
 

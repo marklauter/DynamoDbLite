@@ -236,11 +236,11 @@ internal abstract class SqliteStore
     internal static string ExtractTableNameFromArn(string? arn)
     {
         if (string.IsNullOrWhiteSpace(arn))
-            throw new AmazonDynamoDBException("Invalid TableArn");
+            throw Validation.Error("Invalid TableArn");
 
         var slashIndex = arn.LastIndexOf('/');
         return slashIndex < 0 || slashIndex == arn.Length - 1
-            ? throw new AmazonDynamoDBException("Invalid TableArn")
+            ? throw Validation.Error("Invalid TableArn")
             : arn[(slashIndex + 1)..];
     }
 

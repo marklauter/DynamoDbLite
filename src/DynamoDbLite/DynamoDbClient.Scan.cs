@@ -13,7 +13,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         ValidateScanSegmentation(request);
 
@@ -21,10 +21,12 @@ public sealed partial class DynamoDbClient
         if (string.IsNullOrEmpty(request.FilterExpression) && request.ScanFilter is { Count: > 0 })
             ConvertScanFilterToExpression(request);
 
+        ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
+
         var nowEpoch = SqliteStore.NowEpoch();
 
         var tableKeyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         if (!string.IsNullOrEmpty(request.IndexName))
             return await ScanIndexAsync(request, tableKeyInfo, nowEpoch, cancellationToken);
@@ -108,13 +110,13 @@ public sealed partial class DynamoDbClient
         CancellationToken cancellationToken)
     {
         var indexKeyInfo = await store.GetIndexKeySchemaAsync(request.TableName, request.IndexName, cancellationToken)
-            ?? throw new AmazonDynamoDBException($"The table does not have the specified index: {request.IndexName}");
+            ?? throw Validation.Error($"The table does not have the specified index: {request.IndexName}");
 
         var allIndexes = await store.GetIndexDefinitionsAsync(request.TableName, cancellationToken);
         var indexDef = allIndexes.First(i => i.IndexName == request.IndexName);
 
         if (indexDef.IsGlobal && request.ConsistentRead is true)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "Consistent reads are not supported on global secondary indexes");
 
         string? exclusiveStartPk = null;
@@ -289,7 +291,7 @@ public sealed partial class DynamoDbClient
         var hasTotal = request.IsTotalSegmentsSet;
 
         if (hasSegment != hasTotal)
-            throw new AmazonDynamoDBException(hasTotal
+            throw Validation.Error(hasTotal
                 ? "1 validation error detected: Value at 'segment' failed to satisfy constraint: Member must not be null"
                 : "1 validation error detected: Value at 'totalSegments' failed to satisfy constraint: Member must not be null");
 
@@ -297,11 +299,11 @@ public sealed partial class DynamoDbClient
             return;
 
         if (request.TotalSegments is < 1 or > 1_000_000)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "1 validation error detected: Value at 'totalSegments' failed to satisfy constraint: Member must be between 1 and 1000000");
 
         if (request.Segment < 0 || request.Segment >= request.TotalSegments)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "1 validation error detected: Value at 'segment' failed to satisfy constraint: Member must be between 0 and totalSegments - 1");
     }
 

@@ -109,8 +109,8 @@ internal static class KeyConditionSqlBuilder
         operand switch
         {
             ValueRefOperand valueRef => exprAttrValues?.TryGetValue(valueRef.ValueRef, out var v) is true
-                ? v.S ?? v.N ?? (v.B is not null ? Convert.ToBase64String(GetSpan(v.B)) : throw new ArgumentException($"Unsupported key value type for {valueRef.ValueRef}"))
-                : throw new ArgumentException($"Expression attribute value {valueRef.ValueRef} is not defined"),
+                ? v.S ?? v.N ?? (v.B is not null ? Convert.ToBase64String(GetSpan(v.B)) : throw Validation.Error("One or more parameter values were invalid: Condition parameter type does not match schema type"))
+                : throw Validation.Error($"An expression attribute value used in expression is not defined; attribute value: {valueRef.ValueRef}"),
             _ => throw new ArgumentException($"Expected value reference operand, got: {operand.GetType().Name}")
         };
 

@@ -1,6 +1,5 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
-using DynamoDbLite.Expressions;
 using DynamoDbLite.SqliteStores;
 using DynamoDbLite.SqliteStores.Models;
 using System.Diagnostics.CodeAnalysis;
@@ -32,16 +31,17 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
-        ArgumentNullException.ThrowIfNull(request.Item);
+        _ = Validation.Required(request.TableName, "tableName");
+        _ = Validation.Required(request.Item, "item");
+        ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
 
         var nowEpoch = SqliteStore.NowEpoch();
 
         var keyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
-        KeyHelper.ValidateKeyTypes(request.Item, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
-        var (pk, sk) = KeyHelper.ExtractKeys(request.Item, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+        var indexes = await store.GetIndexDefinitionsAsync(request.TableName, cancellationToken);
+        var (pk, sk) = ItemValidator.ValidateItem(request.Item, keyInfo, indexes);
         var itemJson = AttributeValueSerializer.Serialize(request.Item);
 
         // Condition expression check
@@ -65,7 +65,6 @@ public sealed partial class DynamoDbClient
         var ttlAttr = await store.GetTtlAttributeNameAsync(request.TableName, cancellationToken);
         double? ttlEpoch = ttlAttr is not null && TtlEpochParser.TryParse(request.Item, ttlAttr, out var epoch) ? epoch : null;
 
-        var indexes = await store.GetIndexDefinitionsAsync(request.TableName, cancellationToken);
         var oldJson = indexes.Count > 0
             ? await store.PutItemWithIndexesAsync(
                 request.TableName, pk, sk, itemJson, skNum, ttlEpoch, nowEpoch,
@@ -100,20 +99,20 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
-        ArgumentNullException.ThrowIfNull(request.Key);
+        _ = Validation.Required(request.TableName, "tableName");
+        _ = Validation.Required(request.Key, "key");
 
         var nowEpoch = SqliteStore.NowEpoch();
 
         var keyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         IReadOnlyList<Expressions.AttributePath>? projectionPaths = null;
         if (!string.IsNullOrEmpty(request.ProjectionExpression))
             projectionPaths = Expressions.ProjectionExpressionParser.Parse(
                 request.ProjectionExpression, request.ExpressionAttributeNames);
 
-        var (pk, sk) = KeyHelper.ExtractKeys(request.Key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+        var (pk, sk) = ItemValidator.ValidateKey(request.Key, keyInfo);
         var itemJson = await store.GetItemAsync(request.TableName, pk, sk, nowEpoch, cancellationToken);
 
         await CleanupExpiredItemsSafeAsync(request.TableName, cancellationToken);
@@ -156,15 +155,16 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
-        ArgumentNullException.ThrowIfNull(request.Key);
+        _ = Validation.Required(request.TableName, "tableName");
+        _ = Validation.Required(request.Key, "key");
+        ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
 
         var nowEpoch = SqliteStore.NowEpoch();
 
         var keyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
-        var (pk, sk) = KeyHelper.ExtractKeys(request.Key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+        var (pk, sk) = ItemValidator.ValidateKey(request.Key, keyInfo);
 
         // Condition expression check
         if (!string.IsNullOrEmpty(request.ConditionExpression))
@@ -202,15 +202,17 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
-        ArgumentNullException.ThrowIfNull(request.Key);
+        _ = Validation.Required(request.TableName, "tableName");
+        _ = Validation.Required(request.Key, "key");
+        ItemValidator.ValidateExpressionAttributeValues(request.ExpressionAttributeValues);
+        ItemValidator.ValidateAttributeUpdates(request.AttributeUpdates);
 
         var nowEpoch = SqliteStore.NowEpoch();
 
         var keyInfo = await store.GetKeySchemaAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
-        var (pk, sk) = KeyHelper.ExtractKeys(request.Key, keyInfo.KeySchema, keyInfo.AttributeDefinitions);
+        var (pk, sk) = ItemValidator.ValidateKey(request.Key, keyInfo);
         var existingJson = await store.GetItemAsync(request.TableName, pk, sk, nowEpoch, cancellationToken);
         var existingItem = existingJson is not null
             ? AttributeValueSerializer.Deserialize(existingJson)
@@ -247,7 +249,7 @@ public sealed partial class DynamoDbClient
             foreach (var key in keyInfo.KeySchema)
             {
                 if (modifiedKeys.Contains(key.AttributeName))
-                    throw new AmazonDynamoDBException(
+                    throw Validation.Error(
                         $"One or more parameter values were invalid: Cannot update attribute {key.AttributeName}. This attribute is part of the key");
             }
 
@@ -274,13 +276,15 @@ public sealed partial class DynamoDbClient
             existingItem = ApplyAttributeUpdates(existingItem, request.AttributeUpdates, keyInfo);
         }
 
+        var indexes = await store.GetIndexDefinitionsAsync(request.TableName, cancellationToken);
+        ItemValidator.ValidateUpdatedItem(existingItem, keyInfo.AttributeDefinitions, indexes);
+
         var itemJson = AttributeValueSerializer.Serialize(existingItem);
         var skNum = ComputeSkNum(sk, keyInfo);
 
         var ttlAttr = await store.GetTtlAttributeNameAsync(request.TableName, cancellationToken);
         double? ttlEpoch = ttlAttr is not null && TtlEpochParser.TryParse(existingItem, ttlAttr, out var epoch) ? epoch : null;
 
-        var indexes = await store.GetIndexDefinitionsAsync(request.TableName, cancellationToken);
         _ = indexes.Count > 0
             ? await store.PutItemWithIndexesAsync(
                 request.TableName, pk, sk, itemJson, skNum, ttlEpoch, nowEpoch,
@@ -342,7 +346,7 @@ public sealed partial class DynamoDbClient
         foreach (var key in keyInfo.KeySchema)
         {
             if (attributeUpdates.ContainsKey(key.AttributeName))
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Cannot update attribute {key.AttributeName}. This attribute is part of the key");
         }
 
@@ -386,7 +390,7 @@ public sealed partial class DynamoDbClient
                     if (result.TryGetValue(attrName, out var numVal))
                     {
                         if (numVal.N is null)
-                            throw new AmazonDynamoDBException("Type mismatch for attribute to update");
+                            throw Validation.Error("Type mismatch for attribute to update");
                         var current = double.Parse(numVal.N, CultureInfo.InvariantCulture);
                         var addend = double.Parse(update.Value.N, CultureInfo.InvariantCulture);
                         result[attrName] = new AttributeValue { N = (current + addend).ToString(CultureInfo.InvariantCulture) };
@@ -401,7 +405,7 @@ public sealed partial class DynamoDbClient
                     if (result.TryGetValue(attrName, out var addSsVal))
                     {
                         if (addSsVal.SS is null)
-                            throw new AmazonDynamoDBException("Type mismatch for attribute to update");
+                            throw Validation.Error("Type mismatch for attribute to update");
                         foreach (var s in update.Value.SS)
                             if (!addSsVal.SS.Contains(s))
                                 addSsVal.SS.Add(s);
@@ -416,7 +420,7 @@ public sealed partial class DynamoDbClient
                     if (result.TryGetValue(attrName, out var addNsVal))
                     {
                         if (addNsVal.NS is null)
-                            throw new AmazonDynamoDBException("Type mismatch for attribute to update");
+                            throw Validation.Error("Type mismatch for attribute to update");
                         foreach (var n in update.Value.NS)
                             if (!addNsVal.NS.Contains(n))
                                 addNsVal.NS.Add(n);
@@ -431,7 +435,7 @@ public sealed partial class DynamoDbClient
                     if (result.TryGetValue(attrName, out var addBsVal))
                     {
                         if (addBsVal.BS is null)
-                            throw new AmazonDynamoDBException("Type mismatch for attribute to update");
+                            throw Validation.Error("Type mismatch for attribute to update");
                         foreach (var b in update.Value.BS)
                             if (!Expressions.ExpressionHelper.BinarySetContains(addBsVal.BS, b))
                                 addBsVal.BS.Add(b);

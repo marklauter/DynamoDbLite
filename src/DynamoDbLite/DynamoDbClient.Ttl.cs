@@ -15,10 +15,10 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         if (!await store.TableExistsAsync(request.TableName, cancellationToken))
-            throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            throw Validation.TableNotFound(request.TableName);
 
         var ttlAttr = await store.GetTtlAttributeNameAsync(request.TableName, cancellationToken);
 
@@ -38,33 +38,33 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(request.TimeToLiveSpecification);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
+        _ = Validation.Required(request.TimeToLiveSpecification, "timeToLiveSpecification");
+        _ = Validation.Required(request.TableName, "tableName");
 
         if (!await store.TableExistsAsync(request.TableName, cancellationToken))
-            throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            throw Validation.TableNotFound(request.TableName);
 
         var currentAttr = await store.GetTtlAttributeNameAsync(request.TableName, cancellationToken);
         var spec = request.TimeToLiveSpecification;
 
         if (spec.Enabled is not true and not false)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "One or more parameter values were invalid: TimeToLiveSpecification.Enabled must be specified");
 
         if (spec.Enabled is true)
         {
             if (currentAttr is not null)
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     "TimeToLive is already enabled on the table");
 
-            ArgumentException.ThrowIfNullOrWhiteSpace(spec.AttributeName);
+            _ = Validation.RequiredName(spec.AttributeName, "timeToLiveSpecification.attributeName");
             await store.SetTtlConfigAsync(request.TableName, spec.AttributeName, cancellationToken);
             await BackfillTtlEpochAsync(request.TableName, spec.AttributeName, cancellationToken);
         }
         else
         {
             if (currentAttr is null)
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     "TimeToLive is already disabled on the table");
 
             await store.RemoveTtlConfigAsync(request.TableName, cancellationToken);

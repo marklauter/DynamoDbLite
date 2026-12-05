@@ -33,7 +33,7 @@ internal static class LegacyConditionConverter
                 "BETWEEN" => BuildBetweenCondition(nameKey, prefix, i, condition, attrValues),
                 "NOT_NULL" => $"attribute_exists({nameKey})",
                 "NULL" => $"attribute_not_exists({nameKey})",
-                _ => throw new ArgumentException($"Unsupported comparison operator: {condition.ComparisonOperator.Value}")
+                _ => throw Validation.Error($"Unsupported comparison operator: {condition.ComparisonOperator.Value}")
             };
 
             expressions.Add(expr);

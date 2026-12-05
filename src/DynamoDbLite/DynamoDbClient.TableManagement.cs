@@ -28,7 +28,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
+        _ = Validation.TableName(request.TableName);
 
         var (gsiDefs, lsiDefs) = ValidateTableDefinition(request);
 
@@ -46,7 +46,7 @@ public sealed partial class DynamoDbClient
         {
             ValidateTags(request.Tags);
             if (request.Tags.Count > MaxTagsPerResource)
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Too many tags: {request.Tags.Count}, maximum is {MaxTagsPerResource}");
             await store.SetTagsAsync(request.TableName,
                 [.. request.Tags.Select(static t => (t.Key, t.Value))], cancellationToken);
@@ -74,10 +74,10 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         var description = await store.GetTableDescriptionAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         await store.DeleteTableAsync(request.TableName, cancellationToken);
 
@@ -103,10 +103,10 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         var description = await store.GetTableDescriptionAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         return new DescribeTableResponse
         {
@@ -198,11 +198,11 @@ public sealed partial class DynamoDbClient
             List<KeySchemaElement> keySchema,
             List<AttributeDefinition> attributeDefinitions)
     {
-        ArgumentNullException.ThrowIfNull(keySchema);
-        ArgumentNullException.ThrowIfNull(attributeDefinitions);
+        _ = Validation.Required(keySchema, "keySchema");
+        _ = Validation.Required(attributeDefinitions, "attributeDefinitions");
 
         if (keySchema.Count is 0 or > 2)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "1 or 2 key schema elements are required.");
 
         var hashCount = 0;
@@ -219,11 +219,11 @@ public sealed partial class DynamoDbClient
         }
 
         if (hashCount is not 1)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "Exactly one HASH key is required in the key schema.");
 
         if (rangeCount > 1)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "At most one RANGE key is allowed in the key schema.");
 
         var definedAttributeNames = new HashSet<string>(attributeDefinitions.Count);
@@ -233,7 +233,7 @@ public sealed partial class DynamoDbClient
         if (!keyAttributeNames.IsSubsetOf(definedAttributeNames))
         {
             var missing = keyAttributeNames.Except(definedAttributeNames);
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 $"Key schema attribute(s) not defined in attribute definitions: {string.Join(", ", missing)}");
         }
     }
@@ -246,7 +246,7 @@ public sealed partial class DynamoDbClient
             return null;
 
         if (gsis.Count > 5)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "One or more parameter values were invalid: GlobalSecondaryIndex count exceeds the per-table limit of 5");
 
         var indexNames = new HashSet<string>();
@@ -254,10 +254,10 @@ public sealed partial class DynamoDbClient
 
         foreach (var gsi in gsis)
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(gsi.IndexName);
+            _ = Validation.RequiredName(gsi.IndexName, "indexName");
 
             if (!indexNames.Add(gsi.IndexName))
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Duplicate index name: {gsi.IndexName}");
 
             ValidateIndexKeySchema(gsi.KeySchema, attributeDefinitions, gsi.IndexName);
@@ -285,7 +285,7 @@ public sealed partial class DynamoDbClient
             return null;
 
         if (lsis.Count > 5)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 "One or more parameter values were invalid: LocalSecondaryIndex count exceeds the per-table limit of 5");
 
         var tableHashKey = tableKeySchema.First(static k => k.KeyType == KeyType.HASH).AttributeName;
@@ -294,17 +294,17 @@ public sealed partial class DynamoDbClient
 
         foreach (var lsi in lsis)
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(lsi.IndexName);
+            _ = Validation.RequiredName(lsi.IndexName, "indexName");
 
             if (!indexNames.Add(lsi.IndexName))
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Duplicate index name: {lsi.IndexName}");
 
             ValidateIndexKeySchema(lsi.KeySchema, attributeDefinitions, lsi.IndexName);
 
             var lsiHashKey = lsi.KeySchema.First(static k => k.KeyType == KeyType.HASH).AttributeName;
             if (lsiHashKey != tableHashKey)
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Table KeySchema: The AttributeValue for a key attribute for the table must match the AttributeValue for the LSI key schema. Key: {tableHashKey}");
 
             var projectionType = lsi.Projection?.ProjectionType?.Value ?? "ALL";
@@ -327,7 +327,7 @@ public sealed partial class DynamoDbClient
         string indexName)
     {
         if (keySchema is not { Count: > 0 and <= 2 })
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 $"One or more parameter values were invalid: Index {indexName} requires 1 or 2 key schema elements");
 
         var hashCount = 0;
@@ -341,12 +341,12 @@ public sealed partial class DynamoDbClient
                 hashCount++;
 
             if (!definedNames.Contains(key.AttributeName))
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Index key attribute {key.AttributeName} is not defined in AttributeDefinitions");
         }
 
         if (hashCount is not 1)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 $"One or more parameter values were invalid: Index {indexName} requires exactly one HASH key");
     }
 
@@ -374,7 +374,7 @@ public sealed partial class DynamoDbClient
         {
             var unused = definedAttrs.Except(referencedAttrs);
             if (unused.Any())
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Number of attributes in KeySchema does not match the number defined in AttributeDefinitions");
         }
     }
@@ -387,7 +387,7 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         var description = await store.GetTableDescriptionAsync(tableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {tableName} not found");
+            ?? throw Validation.TableNotFound(tableName);
 
         return new UpdateTableResponse
         {
@@ -403,10 +403,10 @@ public sealed partial class DynamoDbClient
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.TableName);
+        _ = Validation.Required(request.TableName, "tableName");
 
         var description = await store.GetTableDescriptionAsync(request.TableName, cancellationToken)
-            ?? throw new ResourceNotFoundException($"Requested resource not found: Table: {request.TableName} not found");
+            ?? throw Validation.TableNotFound(request.TableName);
 
         if (request.GlobalSecondaryIndexUpdates is { Count: > 0 })
         {
@@ -424,11 +424,11 @@ public sealed partial class DynamoDbClient
                 if (update.Create is not null)
                 {
                     if (gsiDefs.Count >= 5)
-                        throw new AmazonDynamoDBException(
+                        throw Validation.Error(
                             "One or more parameter values were invalid: GlobalSecondaryIndex count exceeds the per-table limit of 5");
 
                     if (gsiDefs.Any(g => g.IndexName == update.Create.IndexName))
-                        throw new AmazonDynamoDBException(
+                        throw Validation.Error(
                             $"One or more parameter values were invalid: Duplicate index name: {update.Create.IndexName}");
 
                     // Validate key schema attributes exist in attribute definitions
@@ -436,7 +436,7 @@ public sealed partial class DynamoDbClient
                     foreach (var key in update.Create.KeySchema)
                     {
                         if (!definedNames.Contains(key.AttributeName))
-                            throw new AmazonDynamoDBException(
+                            throw Validation.Error(
                                 $"One or more parameter values were invalid: Index key attribute {key.AttributeName} is not defined in AttributeDefinitions");
                     }
 
@@ -459,7 +459,7 @@ public sealed partial class DynamoDbClient
                 else if (update.Delete is not null)
                 {
                     var toRemove = gsiDefs.FirstOrDefault(g => g.IndexName == update.Delete.IndexName)
-                        ?? throw new AmazonDynamoDBException(
+                        ?? throw Validation.Error(
                             $"The table does not have the specified index: {update.Delete.IndexName}");
 
                     _ = gsiDefs.Remove(toRemove);

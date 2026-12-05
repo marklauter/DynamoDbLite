@@ -5,8 +5,6 @@ namespace DynamoDbLite.Expressions;
 
 internal static class ProjectionExpressionParser
 {
-    private static readonly Tokenizer<DynamoDbToken> Tokenizer = DynamoDbTokenizer.Instance;
-
     private static AttributeNameElement IdentifierToPath(string name)
     {
         DynamoDbReservedWords.Validate(name, "ProjectionExpression");
@@ -45,8 +43,7 @@ internal static class ProjectionExpressionParser
         string expression,
         Dictionary<string, string>? expressionAttributeNames = null)
     {
-        var tokens = Tokenizer.Tokenize(expression);
-        var paths = Projection.Parse(tokens);
+        var paths = ExpressionHelper.Parse(Projection, expression, "ProjectionExpression");
 
         return expressionAttributeNames is null ? paths : paths.Select(p => ResolvePath(p, expressionAttributeNames)).ToList();
     }

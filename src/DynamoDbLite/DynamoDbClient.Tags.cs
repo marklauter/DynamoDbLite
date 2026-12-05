@@ -1,4 +1,3 @@
-using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using DynamoDbLite.SqliteStores;
 
@@ -19,7 +18,7 @@ public sealed partial class DynamoDbClient
         var tableName = SqliteStore.ExtractTableNameFromArn(request.ResourceArn);
 
         if (!await store.TableExistsAsync(tableName, cancellationToken))
-            throw new ResourceNotFoundException($"Requested resource not found: Table: {tableName} not found");
+            throw Validation.TableNotFound(tableName);
 
         if (request.Tags is not { Count: > 0 })
             return new TagResourceResponse { HttpStatusCode = System.Net.HttpStatusCode.OK };
@@ -34,7 +33,7 @@ public sealed partial class DynamoDbClient
             merged[tag.Key] = tag.Value;
 
         if (merged.Count > MaxTagsPerResource)
-            throw new AmazonDynamoDBException(
+            throw Validation.Error(
                 $"One or more parameter values were invalid: Too many tags: {merged.Count}, maximum is {MaxTagsPerResource}");
 
         await store.SetTagsAsync(tableName,
@@ -52,7 +51,7 @@ public sealed partial class DynamoDbClient
         var tableName = SqliteStore.ExtractTableNameFromArn(request.ResourceArn);
 
         if (!await store.TableExistsAsync(tableName, cancellationToken))
-            throw new ResourceNotFoundException($"Requested resource not found: Table: {tableName} not found");
+            throw Validation.TableNotFound(tableName);
 
         await store.RemoveTagsAsync(tableName, request.TagKeys, cancellationToken);
 
@@ -68,7 +67,7 @@ public sealed partial class DynamoDbClient
         var tableName = SqliteStore.ExtractTableNameFromArn(request.ResourceArn);
 
         if (!await store.TableExistsAsync(tableName, cancellationToken))
-            throw new ResourceNotFoundException($"Requested resource not found: Table: {tableName} not found");
+            throw Validation.TableNotFound(tableName);
 
         var tags = await store.GetTagsAsync(tableName, cancellationToken);
 
@@ -87,10 +86,10 @@ public sealed partial class DynamoDbClient
         foreach (var tag in tags)
         {
             if (tag.Key is not null && tag.Key.Length > MaxTagKeyLength)
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Tag key exceeds maximum length of {MaxTagKeyLength}");
             if (tag.Value is not null && tag.Value.Length > MaxTagValueLength)
-                throw new AmazonDynamoDBException(
+                throw Validation.Error(
                     $"One or more parameter values were invalid: Tag value exceeds maximum length of {MaxTagValueLength}");
         }
     }

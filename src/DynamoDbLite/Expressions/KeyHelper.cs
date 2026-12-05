@@ -25,38 +25,6 @@ internal static class KeyHelper
         return (pk, sk);
     }
 
-    internal static void ValidateKeyTypes(
-        Dictionary<string, AttributeValue> item,
-        List<KeySchemaElement> keySchema,
-        List<AttributeDefinition> attributeDefinitions)
-    {
-        foreach (var key in keySchema)
-        {
-            if (!item.TryGetValue(key.AttributeName, out var value))
-                throw new AmazonDynamoDBException(
-                    $"One or more parameter values were invalid: Missing the key {key.AttributeName} in the item");
-
-            var expectedType = attributeDefinitions
-                .First(a => a.AttributeName == key.AttributeName)
-                .AttributeType;
-
-            var actualType = GetScalarType(value);
-            if (actualType != expectedType.Value)
-                throw new AmazonDynamoDBException(
-                    $"One or more parameter values were invalid: Type mismatch for key {key.AttributeName}");
-        }
-    }
-
-    private static string GetScalarType(AttributeValue value) =>
-        value switch
-        {
-            { S: not null } => ScalarAttributeType.S.Value,
-            { N: not null } => ScalarAttributeType.N.Value,
-            { B: not null } => ScalarAttributeType.B.Value,
-            _ => throw new AmazonDynamoDBException(
-                "One or more parameter values were invalid: Key attributes must be scalars (S, N, or B)")
-        };
-
     internal static (string Pk, string Sk)? TryExtractIndexKeys(
         Dictionary<string, AttributeValue> item,
         List<KeySchemaElement> keySchema,
@@ -91,7 +59,7 @@ internal static class KeyHelper
             "S" => value.S,
             "N" => value.N,
             "B" => Convert.ToBase64String(GetSpan(value.B)),
-            _ => throw new AmazonDynamoDBException($"Unsupported key type: {attrDef.AttributeType.Value}")
+            _ => throw Validation.Error($"Unsupported key type: {attrDef.AttributeType.Value}")
         };
     }
 

@@ -1,17 +1,30 @@
-using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using Superpower;
 
 namespace DynamoDbLite.Expressions;
 
 internal static class ExpressionHelper
 {
+    // Tokenizes and parses an expression, reporting a syntax error as DynamoDB does.
+    internal static T Parse<T>(TokenListParser<DynamoDbToken, T> parser, string expression, string expressionKind)
+    {
+        try
+        {
+            return parser.Parse(DynamoDbTokenizer.Instance.Tokenize(expression));
+        }
+        catch (ParseException ex)
+        {
+            throw Validation.Error($"Invalid {expressionKind}: Syntax error; {ex.Message}", ex);
+        }
+    }
+
     internal static string ResolveAttributeName(
         string name,
         Dictionary<string, string>? expressionAttributeNames) =>
         name.StartsWith('#')
             ? expressionAttributeNames?.TryGetValue(name, out var resolved) is true
                 ? resolved
-                : throw new ArgumentException($"Expression attribute name {name} is not defined")
+                : throw Validation.Error($"An expression attribute name used in the document path is not defined; attribute name: {name}")
             : name;
 
     internal static AttributeValue? ResolvePath(
@@ -109,20 +122,25 @@ internal static class ExpressionHelper
         }
     }
 
+    // The value's type, tested in AttributeValueSerializer's precedence; an empty set, list or map
+    // keeps its type.
     internal static string GetAttributeType(AttributeValue value) =>
         value switch
         {
             { S: not null } => "S",
             { N: not null } => "N",
             { B: not null } => "B",
+            { BOOL: not null } => "BOOL",
+            { NULL: true } => "NULL",
+            { SS.Count: > 0 } => "SS",
+            { NS.Count: > 0 } => "NS",
+            { BS.Count: > 0 } => "BS",
+            { L: not null } => "L",
+            { M: not null } => "M",
             { SS: not null } => "SS",
             { NS: not null } => "NS",
             { BS: not null } => "BS",
-            { L: not null } => "L",
-            { M: not null } => "M",
-            { BOOL: not null } => "BOOL",
-            { NULL: true } => "NULL",
-            _ => "UNKNOWN"
+            _ => "NULL",
         };
 
     internal static void RemoveAtPath(
@@ -208,6 +226,6 @@ internal static class ExpressionHelper
     // validation rejection instead of throwing NullReferenceException.
     private static List<AttributeValue> RequireList(AttributeValue? current) =>
         current?.L
-        ?? throw new AmazonDynamoDBException(
+        ?? throw Validation.Error(
             "The document path provided in the update expression is invalid for update");
 }
