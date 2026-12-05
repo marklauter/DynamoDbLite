@@ -134,7 +134,8 @@ internal static class AttributeValueSerializer
             "NS" => new AttributeValue { NS = ReadStringList(prop.Value) },
             "BS" => new AttributeValue { BS = ReadBinaryList(prop.Value) },
             "L" => new AttributeValue { L = ReadAttributeValueList(prop.Value) },
-            "M" => new AttributeValue { M = ReadMap(prop.Value) },
+            // A stored map stays a map when an update empties it, so it serializes back as {"M":{}}.
+            "M" => new AttributeValue { M = new StoredMap(ReadMap(prop.Value)) },
             _ => throw new NotSupportedException() // defensive: unknown DynamoDB type tag
         };
 
@@ -167,6 +168,9 @@ internal static class AttributeValueSerializer
 #pragma warning restore IDISP004
         return list;
     }
+
+    private sealed class StoredMap(Dictionary<string, AttributeValue> entries)
+        : Dictionary<string, AttributeValue>(entries);
 
     /// <summary>
     /// Detects the SDK's AlwaysSendDictionary/AlwaysSendList marker types,

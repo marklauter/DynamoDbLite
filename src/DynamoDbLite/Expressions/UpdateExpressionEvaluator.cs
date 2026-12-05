@@ -13,6 +13,10 @@ internal static class UpdateExpressionEvaluator
     {
         var modifiedKeys = new HashSet<string>();
 
+        // DynamoDB resolves every list index against the original item, so list elements are
+        // removed only after all actions have run.
+        var pendingListRemovals = new List<(List<AttributeValue> List, AttributeValue Element)>();
+
         foreach (var set in expression.Sets)
         {
             var value = ResolveUpdateValue(set.Value, item, expressionAttributeNames, expressionAttributeValues);
@@ -22,7 +26,7 @@ internal static class UpdateExpressionEvaluator
 
         foreach (var remove in expression.Removes)
         {
-            ExpressionHelper.RemoveAtPath(item, remove.Path, expressionAttributeNames);
+            RemovePath(item, remove.Path, expressionAttributeNames, pendingListRemovals);
             _ = modifiedKeys.Add(GetTopLevelKey(remove.Path, expressionAttributeNames));
         }
 
@@ -36,11 +40,35 @@ internal static class UpdateExpressionEvaluator
         foreach (var delete in expression.Deletes)
         {
             var deleteValue = ResolveValueRef(delete.ValueRef, expressionAttributeValues);
-            ApplyDelete(item, delete.Path, deleteValue, expressionAttributeNames);
+            ApplyDelete(item, delete.Path, deleteValue, expressionAttributeNames, pendingListRemovals);
             _ = modifiedKeys.Add(GetTopLevelKey(delete.Path, expressionAttributeNames));
         }
 
+        foreach (var (list, element) in pendingListRemovals)
+        {
+            var index = list.FindIndex(e => ReferenceEquals(e, element));
+            if (index >= 0)
+                list.RemoveAt(index);
+        }
+
         return (item, modifiedKeys);
+    }
+
+    private static void RemovePath(
+        Dictionary<string, AttributeValue> item,
+        AttributePath path,
+        Dictionary<string, string>? expressionAttributeNames,
+        List<(List<AttributeValue> List, AttributeValue Element)> pendingListRemovals)
+    {
+        if (path.Elements[^1] is not ListIndexElement indexEl)
+        {
+            ExpressionHelper.RemoveAtPath(item, path, expressionAttributeNames);
+            return;
+        }
+
+        var parent = ExpressionHelper.ResolvePath(item, new AttributePath([.. path.Elements.Take(path.Elements.Count - 1)]), expressionAttributeNames);
+        if (parent?.L is { } list && indexEl.Index < list.Count)
+            pendingListRemovals.Add((list, list[indexEl.Index]));
     }
 
     private static string GetTopLevelKey(AttributePath path, Dictionary<string, string>? expressionAttributeNames)
@@ -185,26 +213,27 @@ internal static class UpdateExpressionEvaluator
         Dictionary<string, AttributeValue> item,
         AttributePath path,
         AttributeValue deleteValue,
-        Dictionary<string, string>? expressionAttributeNames)
+        Dictionary<string, string>? expressionAttributeNames,
+        List<(List<AttributeValue> List, AttributeValue Element)> pendingListRemovals)
     {
         var existing = ExpressionHelper.ResolvePath(item, path, expressionAttributeNames);
         if (existing is null)
             return;
 
         int remaining;
-        if (existing.SS is not null && deleteValue.SS is not null)
+        if (existing.SS is { Count: > 0 } && deleteValue.SS is { Count: > 0 })
         {
             foreach (var s in deleteValue.SS)
                 _ = existing.SS.Remove(s);
             remaining = existing.SS.Count;
         }
-        else if (existing.NS is not null && deleteValue.NS is not null)
+        else if (existing.NS is { Count: > 0 } && deleteValue.NS is { Count: > 0 })
         {
             foreach (var n in deleteValue.NS)
                 _ = existing.NS.Remove(n);
             remaining = existing.NS.Count;
         }
-        else if (existing.BS is not null && deleteValue.BS is not null)
+        else if (existing.BS is { Count: > 0 } && deleteValue.BS is { Count: > 0 })
         {
             foreach (var b in deleteValue.BS)
                 ExpressionHelper.BinarySetRemoveAll(existing.BS, b);
@@ -212,11 +241,11 @@ internal static class UpdateExpressionEvaluator
         }
         else
         {
-            return;
+            throw Validation.Error("An operand in the update expression has an incorrect data type");
         }
 
         // DynamoDB has no empty sets: deleting every element removes the attribute.
         if (remaining == 0)
-            ExpressionHelper.RemoveAtPath(item, path, expressionAttributeNames);
+            RemovePath(item, path, expressionAttributeNames, pendingListRemovals);
     }
 }

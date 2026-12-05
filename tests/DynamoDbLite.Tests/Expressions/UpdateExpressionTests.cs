@@ -472,6 +472,94 @@ public sealed class UpdateExpressionTests
         Assert.Empty(result["m"].M);
     }
 
+    [Fact]
+    public void Delete_AllElementsOfListElementSets_RemovesElementsByOriginalIndex()
+    {
+        var item = new Dictionary<string, AttributeValue>
+        {
+            ["PK"] = new() { S = "USER#1" },
+            ["l"] = new() { L = [new() { SS = ["a"] }, new() { SS = ["b"] }, new() { SS = ["c"] }] }
+        };
+
+        var ast = UpdateExpressionParser.Parse("DELETE l[0] :a, l[1] :b");
+        var (result, _) = UpdateExpressionEvaluator.Apply(
+            ast, item, null,
+            new Dictionary<string, AttributeValue> { [":a"] = new() { SS = ["a"] }, [":b"] = new() { SS = ["b"] } });
+
+        var remaining = Assert.Single(result["l"].L);
+        Assert.Equal(["c"], remaining.SS);
+    }
+
+    [Fact]
+    public void Delete_AllElementsOfOneListElementSet_RemovesThatElement()
+    {
+        var item = new Dictionary<string, AttributeValue>
+        {
+            ["PK"] = new() { S = "USER#1" },
+            ["l"] = new() { L = [new() { SS = ["a"] }, new() { SS = ["b"] }, new() { SS = ["c"] }] }
+        };
+
+        var ast = UpdateExpressionParser.Parse("DELETE l[0] :a");
+        var (result, _) = UpdateExpressionEvaluator.Apply(
+            ast, item, null,
+            new Dictionary<string, AttributeValue> { [":a"] = new() { SS = ["a"] } });
+
+        Assert.Equal(["b", "c"], result["l"].L.Select(static v => v.SS.Single()));
+    }
+
+    [Fact]
+    public void Delete_WithInitializedCollections_DetectsSetTypeByContent()
+    {
+        // AWSConfigs.InitializeCollections leaves every collection non-null.
+        var item = new Dictionary<string, AttributeValue>
+        {
+            ["PK"] = new() { S = "USER#1" },
+            ["tags"] = new() { SS = [], NS = ["1", "2"], BS = [] }
+        };
+
+        var ast = UpdateExpressionParser.Parse("DELETE tags :rm");
+        var (result, _) = UpdateExpressionEvaluator.Apply(
+            ast, item, null,
+            new Dictionary<string, AttributeValue> { [":rm"] = new() { SS = [], NS = ["1"], BS = [] } });
+
+        Assert.Equal(["2"], result["tags"].NS);
+    }
+
+    [Fact]
+    public void Delete_MismatchedSetType_Throws()
+    {
+        var item = new Dictionary<string, AttributeValue>
+        {
+            ["PK"] = new() { S = "USER#1" },
+            ["s"] = new() { SS = ["a"] }
+        };
+
+        var ast = UpdateExpressionParser.Parse("DELETE s :n");
+        var ex = Assert.Throws<AmazonDynamoDBException>(() =>
+            UpdateExpressionEvaluator.Apply(
+                ast, item, null,
+                new Dictionary<string, AttributeValue> { [":n"] = new() { NS = ["1"] } }));
+
+        Assert.Equal("An operand in the update expression has an incorrect data type", ex.Message);
+        Assert.Equal(["a"], item["s"].SS);
+    }
+
+    [Fact]
+    public void Remove_MultipleListIndexes_ResolvesAgainstOriginalList()
+    {
+        var item = new Dictionary<string, AttributeValue>
+        {
+            ["PK"] = new() { S = "USER#1" },
+            ["l"] = new() { L = [new() { S = "x" }, new() { S = "y" }, new() { S = "z" }] }
+        };
+
+        var ast = UpdateExpressionParser.Parse("REMOVE l[0], l[1]");
+        var (result, _) = UpdateExpressionEvaluator.Apply(ast, item, null, null);
+
+        var remaining = Assert.Single(result["l"].L);
+        Assert.Equal("z", remaining.S);
+    }
+
     private static AttributeValue OneElementSet(string setType) => setType switch
     {
         "SS" => new() { SS = ["a"] },

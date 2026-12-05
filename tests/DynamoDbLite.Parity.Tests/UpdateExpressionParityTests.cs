@@ -222,7 +222,7 @@ public sealed class UpdateExpressionParityTests(DynamoDbFixture fixture)
             {
                 ["PK"] = new() { S = "user-1" },
                 ["s"] = new() { SS = ["a"] },
-                ["m"] = new() { M = new() { ["n"] = new() { NS = ["1", "2"] }, ["k"] = new() { S = "v" } } },
+                ["m"] = new() { M = new() { ["n"] = new() { NS = ["1", "2"] } } },
             },
         }, ct);
 
@@ -245,6 +245,6 @@ public sealed class UpdateExpressionParityTests(DynamoDbFixture fixture)
         }, ct);
 
         Assert.False(response.Item.ContainsKey("s"));
-        Assert.Equal(["k"], response.Item["m"].M.Keys);
+        Assert.Empty(response.Item["m"].M);
     }
 }

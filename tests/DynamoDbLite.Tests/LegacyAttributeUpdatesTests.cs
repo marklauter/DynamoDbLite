@@ -235,6 +235,38 @@ public sealed class LegacyAttributeUpdatesTests
         Assert.False(item.ContainsKey("s"));
     }
 
+    [Theory]
+    [InlineData(StoreType.DdbLite)]
+    [InlineData(StoreType.DdbLiteFile)]
+    public async Task AttributeUpdates_DeleteMismatchedSetType_Throws(StoreType st)
+    {
+        var client = Client(st);
+        var ct = TestContext.Current.CancellationToken;
+        _ = await PutItemAsync(client, "USER#1", "PROFILE", new Dictionary<string, AttributeValue>
+        {
+            ["s"] = new() { NS = ["1"] }
+        });
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateItemAsync(new UpdateItemRequest
+            {
+                TableName = TestTableName,
+                Key = Key("USER#1", "PROFILE"),
+                AttributeUpdates = new Dictionary<string, AttributeValueUpdate>
+                {
+                    ["s"] = new()
+                    {
+                        Action = AttributeAction.DELETE,
+                        Value = new AttributeValue { SS = ["a"] }
+                    }
+                }
+            }, ct));
+
+        Assert.Equal("Type mismatch for attribute to update", ex.Message);
+        var item = await GetItemAsync(client, "USER#1", "PROFILE", ct);
+        Assert.Equal(["1"], item["s"].NS);
+    }
+
     private static AttributeValue TwoElementSet(string setType) => setType switch
     {
         "SS" => new() { SS = ["a", "b"] },
