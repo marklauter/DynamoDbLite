@@ -523,6 +523,24 @@ public abstract class ImportTestsBase
         Assert.Equal(["pk1", "pk2"], scan.Items.Select(static i => i["PK"].S).Order());
     }
 
+    // Review finding: a line that repeats an attribute name is an invalid item to skip, not a
+    // failure of the whole import.
+    [Fact]
+    public async Task Import_Skips_Item_With_Duplicate_Attribute()
+    {
+        const string tableName = "DuplicateAttributeImportTable";
+        var source = await WriteExportLayoutAsync(
+            Path.Combine(tempDir, "duplicate-attribute"),
+            """{"Item":{"PK":{"S":"a"},"PK":{"S":"b"}}}""",
+            """{"Item":{"PK":{"S":"pk1"}}}""");
+
+        var described = await ImportAndDescribeAsync(ImportFrom(source, tableName));
+
+        Assert.Equal("ItemValidationError", described.FailureCode);
+        Assert.Equal(1, described.ErrorCount);
+        Assert.Equal(1, described.ImportedItemCount);
+    }
+
     // Issue #190: each skipped item is logged, naming the data file and line, in place of the
     // CloudWatch error log real DynamoDB writes.
     [Fact]

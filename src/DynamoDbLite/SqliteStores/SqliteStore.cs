@@ -1656,7 +1656,8 @@ internal abstract class SqliteStore
 
     // ── Import CRUD ─────────────────────────────────────────────────
 
-    internal async Task CreateImportRecordAsync(
+    // Overridable so a test can fail recording an import after its table is created.
+    internal virtual async Task CreateImportRecordAsync(
         string importArn, string tableName, string format, string compression,
         string bucket, string prefix, string tableCreationJson, string startTime, string? clientToken,
         CancellationToken cancellationToken = default)

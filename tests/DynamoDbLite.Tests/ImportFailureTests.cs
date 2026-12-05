@@ -10,13 +10,11 @@ public sealed class ImportFailureTests
     : IDisposable
 {
     private readonly string source = Path.Combine(Path.GetTempPath(), $"dynamo_import_fault_{Guid.NewGuid():N}");
-    private readonly DynamoDbClient client = new(
-        static o => new ImportFaultStore(o, failWritesAfter: 2),
-        new DynamoDbLiteOptions($"Data Source=importfault_{Guid.NewGuid():N};Mode=Memory;Cache=Shared"));
+    private static DynamoDbClient CreateClient(Func<DynamoDbLiteOptions, ImportFaultStore> store) =>
+        new(store, new DynamoDbLiteOptions($"Data Source=importfault_{Guid.NewGuid():N};Mode=Memory;Cache=Shared"));
 
     public void Dispose()
     {
-        client.Dispose();
         try
         {
             if (Directory.Exists(source))
@@ -34,6 +32,7 @@ public sealed class ImportFailureTests
     public async Task Import_Write_Failure_Fails_With_Internal_Error_And_Counts()
     {
         const string tableName = "WriteFailureImportTable";
+        using var client = CreateClient(static o => new ImportFaultStore(o, failWritesAfter: 2));
         _ = await ImportTestsBase.WriteExportLayoutAsync(
             source,
             """{"Item":{"PK":{"S":"pk1"}}}""",
@@ -56,5 +55,21 @@ public sealed class ImportFailureTests
 
         var scan = await client.ScanAsync(new ScanRequest { TableName = tableName }, TestContext.Current.CancellationToken);
         Assert.Equal(2, scan.Count);
+    }
+
+    // Review finding: the table is created before the import is recorded, so a failure to record
+    // it must not strand an empty table that makes every retry throw ResourceInUseException.
+    [Fact]
+    public async Task Import_Record_Failure_Removes_Created_Table()
+    {
+        const string tableName = "RecordFailureImportTable";
+        using var client = CreateClient(static o => new ImportFaultStore(o, failImportRecord: true));
+        _ = await ImportTestsBase.WriteExportLayoutAsync(source, """{"Item":{"PK":{"S":"pk1"}}}""");
+
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.ImportTableAsync(ImportTestsBase.ImportFrom(source, tableName), TestContext.Current.CancellationToken));
+
+        var tables = await client.ListTablesAsync(new ListTablesRequest(), TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(tableName, tables.TableNames);
     }
 }

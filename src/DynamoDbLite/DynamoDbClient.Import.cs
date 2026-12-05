@@ -56,9 +56,18 @@ public sealed partial class DynamoDbClient
         // DynamoDB, leaves no import behind.
         _ = await CreateTableAsync(createTableRequest, cancellationToken);
 
-        await store.CreateImportRecordAsync(
-            importArn, tableName, format, compression, s3Bucket, s3KeyPrefix,
-            tableParams.ToJson(), startTime, request.ClientToken, cancellationToken);
+        // A failure to record the import removes the table, so a retry is not refused for it.
+        try
+        {
+            await store.CreateImportRecordAsync(
+                importArn, tableName, format, compression, s3Bucket, s3KeyPrefix,
+                tableParams.ToJson(), startTime, request.ClientToken, cancellationToken);
+        }
+        catch
+        {
+            await store.DeleteTableAsync(tableName, CancellationToken.None);
+            throw;
+        }
 
         // Real DynamoDB completes the import server-side after responding, so the response always
         // reports IN_PROGRESS and the caller polls DescribeImport for the terminal status. There is
@@ -219,7 +228,7 @@ public sealed partial class DynamoDbClient
     }
 
     // Reads one export line, {"Item":{...}}, as an item. A line that is not JSON, not an object,
-    // has no Item, or holds a malformed attribute value is rejected as PutItem would reject it.
+    // has no Item, or holds a malformed or repeated attribute is rejected as PutItem would reject it.
     private static Dictionary<string, AttributeValue> ParseImportItem(string line)
     {
         try
@@ -228,7 +237,7 @@ public sealed partial class DynamoDbClient
             return AttributeValueSerializer.Deserialize(doc.RootElement.GetProperty("Item").GetRawText());
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException
-            or FormatException or NotSupportedException)
+            or ArgumentException or FormatException or NotSupportedException)
         {
             throw new AmazonDynamoDBException(ex.Message, ex) { ErrorCode = "ValidationException" };
         }
