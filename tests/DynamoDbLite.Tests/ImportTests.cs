@@ -576,9 +576,12 @@ public abstract class ImportTestsBase
             """{"Item":{"PK":{"S":"pk2"}}}""");
         var second = PlainJsonLines("""{"Item":{"PK":{"S":"pk3"},"Name":{"S":"日本語"}}}""");
         var tableName = $"ProcessedBytes{compression}ImportTable";
-        var root = Path.Combine(tempDir, tableName);
-        _ = await WriteDataFileAsync(root, "00000000.json.cmp", Compress(compression, first));
-        var source = await WriteDataFileAsync(root, "00000001.json.cmp", Compress(compression, second));
+        var source = await WriteDataFileAsync(
+            Path.Combine(tempDir, tableName), "00000000.json.cmp", Compress(compression, first));
+        var dataDir = Directory.GetDirectories(Path.Combine(source, "AWSDynamoDB")).Single();
+        await File.WriteAllBytesAsync(
+            Path.Combine(dataDir, "data", "00000001.json.cmp"), Compress(compression, second),
+            TestContext.Current.CancellationToken);
         var request = ImportFrom(source, tableName);
         request.InputCompressionType = new InputCompressionType(compression);
 
