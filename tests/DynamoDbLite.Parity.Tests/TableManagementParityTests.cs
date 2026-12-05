@@ -305,6 +305,96 @@ public sealed class TableManagementParityTests(DynamoDbFixture fixture)
             client.DescribeTableAsync(tableName, ct));
     }
 
+    [Theory]
+    [BackendData]
+    public async Task CreateTableAsync_with_one_capacity_value_throws_ValidationException_and_creates_nothing(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var readOnly = TestTables.UniqueName("pt_rcu");
+        var zeroRead = TestTables.UniqueName("pt_zero");
+        var gsiReadOnly = TestTables.UniqueName("pt_gsi");
+
+        var readOnlyEx = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.CreateTableAsync(ProvisionedTable(readOnly, new ProvisionedThroughput { ReadCapacityUnits = 5 }), ct));
+#pragma warning disable DynamoDB1003 // a value AWS rejects
+        var zeroReadEx = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.CreateTableAsync(ProvisionedTable(zeroRead, new ProvisionedThroughput { ReadCapacityUnits = 0, WriteCapacityUnits = 5 }), ct));
+#pragma warning restore DynamoDB1003
+        var gsiRequest = TestTables.HashKeyStringSortKeyStringWithGsi(gsiReadOnly, "GsiReadOnly");
+        gsiRequest.BillingMode = BillingMode.PROVISIONED;
+        gsiRequest.ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5, WriteCapacityUnits = 5 };
+        gsiRequest.GlobalSecondaryIndexes[0].ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5 };
+        var gsiEx = await Assert.ThrowsAsync<AmazonDynamoDBException>(() => client.CreateTableAsync(gsiRequest, ct));
+
+        Assert.Equal("ValidationException", readOnlyEx.ErrorCode);
+        Assert.Equal("ValidationException", zeroReadEx.ErrorCode);
+        Assert.Equal("ValidationException", gsiEx.ErrorCode);
+        var tables = await ListAllTableNamesAsync(client, ct);
+        Assert.DoesNotContain(readOnly, tables);
+        Assert.DoesNotContain(zeroRead, tables);
+        Assert.DoesNotContain(gsiReadOnly, tables);
+    }
+
+    [Theory]
+    [BackendData]
+    public async Task UpdateTableAsync_create_GSI_with_one_capacity_value_throws_ValidationException(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var tableName = TestTables.UniqueName("pt_upd");
+        await TestTables.CreateAndWaitAsync(client, ProvisionedTable(tableName, new ProvisionedThroughput { ReadCapacityUnits = 5, WriteCapacityUnits = 5 }), ct);
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(new UpdateTableRequest
+            {
+                TableName = tableName,
+                AttributeDefinitions = [new AttributeDefinition { AttributeName = "GsiPK", AttributeType = ScalarAttributeType.S }],
+                GlobalSecondaryIndexUpdates =
+                [
+                    new GlobalSecondaryIndexUpdate
+                    {
+                        Create = new CreateGlobalSecondaryIndexAction
+                        {
+                            IndexName = "GsiReadOnly",
+                            KeySchema = [new KeySchemaElement { AttributeName = "GsiPK", KeyType = KeyType.HASH }],
+                            Projection = new Projection { ProjectionType = ProjectionType.ALL },
+                            ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5 },
+                        },
+                    },
+                ],
+            }, ct));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Null((await client.DescribeTableAsync(tableName, ct)).Table.GlobalSecondaryIndexes);
+    }
+
+    [Theory]
+    [BackendData]
+    public async Task CreateTableAsync_on_demand_ignores_one_capacity_value(ParityBackend backend)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = await fixture.ClientAsync(backend, ct);
+        var tableName = TestTables.UniqueName("pt_ppr_rcu");
+        var request = TestTables.HashKeyString(tableName);
+        request.ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5 };
+        await TestTables.CreateAndWaitAsync(client, request, ct);
+
+        var throughput = (await client.DescribeTableAsync(tableName, ct)).Table.ProvisionedThroughput;
+
+        Assert.Equal(0L, throughput.ReadCapacityUnits);
+        Assert.Equal(0L, throughput.WriteCapacityUnits);
+        _ = await client.DeleteTableAsync(tableName, ct);
+    }
+
+    private static CreateTableRequest ProvisionedTable(string tableName, ProvisionedThroughput throughput)
+    {
+        var request = TestTables.HashKeyString(tableName);
+        request.BillingMode = BillingMode.PROVISIONED;
+        request.ProvisionedThroughput = throughput;
+        return request;
+    }
+
     private static async Task<HashSet<string>> ListAllTableNamesAsync(Amazon.DynamoDBv2.IAmazonDynamoDB client, CancellationToken ct)
     {
         var all = new HashSet<string>();

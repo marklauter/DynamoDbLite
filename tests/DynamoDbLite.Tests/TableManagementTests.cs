@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using DynamoDbLite.SqliteStores;
 using DynamoDbLite.Tests.Fixtures;
 
 namespace DynamoDbLite.Tests;
@@ -360,6 +361,162 @@ public sealed class TableManagementTests
         }
     }
 
+    // ── Provisioned throughput validation ───────────────────────────────
+
+    private const string TableThroughputError = "Table read and write throughput must be at least 1, and cannot be null";
+    private const string IndexThroughputError = "Global Secondary Index's read and write throughput must be at least 1, and cannot be null";
+
+    private static readonly Dictionary<string, ProvisionedThroughput> InvalidThroughputShapes = new()
+    {
+        ["read only"] = new() { ReadCapacityUnits = 5 },
+        ["write only"] = new() { WriteCapacityUnits = 5 },
+        ["neither"] = new(),
+#pragma warning disable DynamoDB1003 // values AWS rejects
+        ["zero read"] = new() { ReadCapacityUnits = 0, WriteCapacityUnits = 5 },
+        ["negative write"] = new() { ReadCapacityUnits = 5, WriteCapacityUnits = -1 },
+#pragma warning restore DynamoDB1003
+    };
+
+    public static TheoryData<StoreType, string> InvalidThroughputs() => PerStore(InvalidThroughputShapes.Keys);
+
+    [Theory]
+    [MemberData(nameof(InvalidThroughputs))]
+    public async Task CreateTableAsync_invalid_throughput_throws_ValidationException_and_creates_nothing(StoreType st, string shape)
+    {
+        var client = Client(st);
+        var ct = TestContext.Current.CancellationToken;
+        var request = HashKeyRequest("Partial");
+        request.ProvisionedThroughput = InvalidThroughputShapes[shape];
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() => client.CreateTableAsync(request, ct));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Equal(TableThroughputError, ex.Message);
+        Assert.DoesNotContain("Partial", (await client.ListTablesAsync(ct)).TableNames);
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidThroughputs))]
+    public async Task CreateTableAsync_invalid_GSI_throughput_throws_ValidationException_and_creates_nothing(StoreType st, string shape)
+    {
+        var client = Client(st);
+        var ct = TestContext.Current.CancellationToken;
+        var request = HashKeyRequest("PartialGsi");
+        request.ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5, WriteCapacityUnits = 5 };
+        request.AttributeDefinitions.Add(new AttributeDefinition { AttributeName = "G", AttributeType = ScalarAttributeType.S });
+        request.GlobalSecondaryIndexes =
+        [
+            new GlobalSecondaryIndex
+            {
+                IndexName = "ByG",
+                KeySchema = [new KeySchemaElement { AttributeName = "G", KeyType = KeyType.HASH }],
+                Projection = new Projection { ProjectionType = ProjectionType.ALL },
+                ProvisionedThroughput = InvalidThroughputShapes[shape],
+            },
+        ];
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() => client.CreateTableAsync(request, ct));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Equal(IndexThroughputError, ex.Message);
+        Assert.DoesNotContain("PartialGsi", (await client.ListTablesAsync(ct)).TableNames);
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidThroughputs))]
+    public async Task CreateTableAsync_on_demand_ignores_throughput(StoreType st, string shape)
+    {
+        var client = Client(st);
+        var ct = TestContext.Current.CancellationToken;
+        var request = HashKeyRequest("OnDemand");
+        request.BillingMode = BillingMode.PAY_PER_REQUEST;
+        request.ProvisionedThroughput = InvalidThroughputShapes[shape];
+
+        _ = await client.CreateTableAsync(request, ct);
+
+        var throughput = (await client.DescribeTableAsync("OnDemand", ct)).Table.ProvisionedThroughput;
+        Assert.Equal(0L, throughput.ReadCapacityUnits);
+        Assert.Equal(0L, throughput.WriteCapacityUnits);
+        _ = await client.DeleteTableAsync("OnDemand", ct);
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidThroughputs))]
+    public async Task UpdateTableAsync_create_GSI_with_invalid_throughput_throws_ValidationException_and_creates_nothing(StoreType st, string shape)
+    {
+        var client = Client(st);
+        var ct = TestContext.Current.CancellationToken;
+        var request = HashKeyRequest("Provisioned");
+        request.ProvisionedThroughput = new ProvisionedThroughput { ReadCapacityUnits = 5, WriteCapacityUnits = 5 };
+        _ = await client.CreateTableAsync(request, ct);
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(CreateGsiUpdate("Provisioned", InvalidThroughputShapes[shape]), ct));
+
+        Assert.Equal("ValidationException", ex.ErrorCode);
+        Assert.Equal(IndexThroughputError, ex.Message);
+        Assert.Null((await client.DescribeTableAsync("Provisioned", ct)).Table.GlobalSecondaryIndexes);
+    }
+
+    [Theory]
+    [InlineData(StoreType.DdbLiteFile)]
+    [InlineData(StoreType.DdbLite)]
+    public async Task UpdateTableAsync_create_GSI_on_on_demand_table_ignores_throughput(StoreType st)
+    {
+        var client = Client(st);
+        var ct = TestContext.Current.CancellationToken;
+        _ = await CreateSimpleTableAsync(client, "OnDemand");
+
+        var response = await client.UpdateTableAsync(
+            CreateGsiUpdate("OnDemand", new ProvisionedThroughput { ReadCapacityUnits = 5 }), ct);
+
+        Assert.Contains(response.TableDescription.GlobalSecondaryIndexes, static g => g.IndexName == "ByG");
+    }
+
+    // Tables stored before CreateTable validated throughput may hold a null capacity value.
+    [Fact]
+    public async Task Stored_null_capacity_value_describes_as_zero()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var store = new InMemorySqliteStore(
+            new DynamoDbLiteOptions($"Data Source=Test_{Guid.NewGuid():N};Mode=Memory;Cache=Shared"));
+        await store.CreateTableAsync(
+            "Legacy",
+            [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
+            [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
+            new ProvisionedThroughput { ReadCapacityUnits = 5 },
+            null,
+            null,
+            ct);
+
+        var description = await store.GetTableDescriptionAsync("Legacy", ct);
+
+        Assert.Equal(5L, description!.ProvisionedThroughput.ReadCapacityUnits);
+        Assert.Equal(0L, description.ProvisionedThroughput.WriteCapacityUnits);
+    }
+
+    [Fact]
+    public async Task UpdateTableAsync_stored_write_capacity_alone_marks_table_provisioned()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new DynamoDbLiteOptions($"Data Source=Test_{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        using var store = new InMemorySqliteStore(options);
+        using var client = new DynamoDbClient(options);
+        await store.CreateTableAsync(
+            "Legacy",
+            [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
+            [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }],
+            new ProvisionedThroughput { WriteCapacityUnits = 5 },
+            null,
+            null,
+            ct);
+
+        var ex = await Assert.ThrowsAsync<AmazonDynamoDBException>(() =>
+            client.UpdateTableAsync(CreateGsiUpdate("Legacy", new ProvisionedThroughput { ReadCapacityUnits = 5 }), ct));
+
+        Assert.Equal(IndexThroughputError, ex.Message);
+    }
+
     // ── UpdateTableAsync ───────────────────────────────────────────────
 
     private static readonly Dictionary<string, Action<UpdateTableRequest>> EmptyUpdateShapes = new()
@@ -505,11 +662,34 @@ public sealed class TableManagementTests
 
     // ── Helpers ─────────────────────────────────────────────────────────
 
-    private static Task<CreateTableResponse> CreateSimpleTableAsync(DynamoDbClient client, string tableName) =>
-        client.CreateTableAsync(new CreateTableRequest
+    private static CreateTableRequest HashKeyRequest(string tableName) =>
+        new()
         {
             TableName = tableName,
             KeySchema = [new KeySchemaElement { AttributeName = "PK", KeyType = KeyType.HASH }],
             AttributeDefinitions = [new AttributeDefinition { AttributeName = "PK", AttributeType = ScalarAttributeType.S }]
-        }, TestContext.Current.CancellationToken);
+        };
+
+    private static UpdateTableRequest CreateGsiUpdate(string tableName, ProvisionedThroughput throughput) =>
+        new()
+        {
+            TableName = tableName,
+            AttributeDefinitions = [new AttributeDefinition { AttributeName = "G", AttributeType = ScalarAttributeType.S }],
+            GlobalSecondaryIndexUpdates =
+            [
+                new GlobalSecondaryIndexUpdate
+                {
+                    Create = new CreateGlobalSecondaryIndexAction
+                    {
+                        IndexName = "ByG",
+                        KeySchema = [new KeySchemaElement { AttributeName = "G", KeyType = KeyType.HASH }],
+                        Projection = new Projection { ProjectionType = ProjectionType.ALL },
+                        ProvisionedThroughput = throughput,
+                    },
+                },
+            ],
+        };
+
+    private static Task<CreateTableResponse> CreateSimpleTableAsync(DynamoDbClient client, string tableName) =>
+        client.CreateTableAsync(HashKeyRequest(tableName), TestContext.Current.CancellationToken);
 }
