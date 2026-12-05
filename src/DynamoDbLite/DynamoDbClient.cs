@@ -112,6 +112,12 @@ public sealed partial class DynamoDbClient
     [LoggerMessage(EventId = 5, Level = LogLevel.Error, Message = "Failed to persist FAILED status for import {ImportArn}; original error: {OriginalMessage}")]
     private partial void LogImportStatusWriteFailed(Exception ex, string importArn, string originalMessage);
 
+    [LoggerMessage(EventId = 6, Level = LogLevel.Error, Message = "Import {ImportArn} skipped the item at line {LineNumber} of data file {DataFile}: it failed validation")]
+    private partial void LogImportItemSkipped(Exception ex, string importArn, int lineNumber, string dataFile);
+
+    [LoggerMessage(EventId = 7, Level = LogLevel.Error, Message = "Import {ImportArn} skipped the rest of data file {DataFile}: {Reason}")]
+    private partial void LogImportFileSkipped(Exception? ex, string importArn, string dataFile, string reason);
+
     private void ThrowIfDisposed() =>
         ObjectDisposedException.ThrowIf(disposed, this);
 

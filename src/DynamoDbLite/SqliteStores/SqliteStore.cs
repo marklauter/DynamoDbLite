@@ -286,6 +286,9 @@ internal abstract class SqliteStore
             new { tableName }) > 0;
     }
 
+    private const int SqliteConstraintPrimaryKey = 1555;
+    private const int SqliteConstraintUnique = 2067;
+
     internal async Task CreateTableAsync(
         string tableName,
         List<KeySchemaElement> keySchema,
@@ -313,12 +316,20 @@ internal abstract class SqliteStore
         using var connection = await OpenConnectionAsync(cancellationToken);
         using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
-        _ = await connection.ExecuteAsync("""
-            INSERT INTO tables (table_name, key_schema_json, attribute_definitions_json, provisioned_throughput_json, global_secondary_indexes_json, local_secondary_indexes_json, created_at, status)
-            VALUES (@tableName, @keySchemaJson, @attrDefsJson, @throughputJson, @gsiJson, @lsiJson, @now, 'ACTIVE')
-            """,
-            new { tableName, keySchemaJson, attrDefsJson, throughputJson, gsiJson, lsiJson, now },
-            transaction);
+        // The key decides whether the table exists, so a create race has one winner.
+        try
+        {
+            _ = await connection.ExecuteAsync("""
+                INSERT INTO tables (table_name, key_schema_json, attribute_definitions_json, provisioned_throughput_json, global_secondary_indexes_json, local_secondary_indexes_json, created_at, status)
+                VALUES (@tableName, @keySchemaJson, @attrDefsJson, @throughputJson, @gsiJson, @lsiJson, @now, 'ACTIVE')
+                """,
+                new { tableName, keySchemaJson, attrDefsJson, throughputJson, gsiJson, lsiJson, now },
+                transaction);
+        }
+        catch (SqliteException ex) when (ex.SqliteExtendedErrorCode is SqliteConstraintPrimaryKey or SqliteConstraintUnique)
+        {
+            throw new ResourceInUseException($"Table already exists: {tableName}");
+        }
 
         foreach (var idx in gsiDefinitions ?? [])
             await CreateIndexTableAsync(connection, tableName, idx.IndexName, transaction);
@@ -470,7 +481,8 @@ internal abstract class SqliteStore
 
     private void InvalidateMetadata(string tableName) => _ = metadataCache.TryRemove(tableName, out _);
 
-    internal async Task<string?> PutItemAsync(string tableName, string pk, string sk, string itemJson, double? skNum = null, double? ttlEpoch = null, double? nowEpoch = null, CancellationToken cancellationToken = default)
+    // Overridable so a test can fail an import's write mid-flight, which real SQLite will not do to order.
+    internal virtual async Task<string?> PutItemAsync(string tableName, string pk, string sk, string itemJson, double? skNum = null, double? ttlEpoch = null, double? nowEpoch = null, CancellationToken cancellationToken = default)
     {
         using var connection = await OpenConnectionAsync(cancellationToken);
         using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1644,7 +1656,8 @@ internal abstract class SqliteStore
 
     // ── Import CRUD ─────────────────────────────────────────────────
 
-    internal async Task CreateImportRecordAsync(
+    // Overridable so a test can fail recording an import after its table is created.
+    internal virtual async Task CreateImportRecordAsync(
         string importArn, string tableName, string format, string compression,
         string bucket, string prefix, string tableCreationJson, string startTime, string? clientToken,
         CancellationToken cancellationToken = default)

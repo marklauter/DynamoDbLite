@@ -1,22 +1,14 @@
-using System.Text.Json;
-
 namespace DynamoDbLite.Tests;
 
 public sealed class ImportDataFileTests
 {
-    // Review finding: explaining a JSON failure under NONE reopens the file to sniff for a
-    // compression signature; if that reopen fails, its IOException must not replace the
-    // original parse failure.
+    // Sniffing a NONE file for a compression signature is best effort: a file that cannot be
+    // opened is left for the import to fail on, not reported as a mismatch.
     [Fact]
-    public void ExplainFailure_Keeps_Json_Failure_When_File_Cannot_Be_Reopened()
+    public void ExplainCompressionMismatch_Returns_Null_When_File_Cannot_Be_Opened()
     {
         var missing = Path.Combine(Path.GetTempPath(), $"dynamo_import_gone_{Guid.NewGuid():N}.json");
-        var parseFailure = new JsonException("'x' is an invalid start of a value.");
 
-        var explained = ImportDataFile.ExplainFailure(missing, ImportDataFile.None, parseFailure);
-
-        Assert.NotNull(explained);
-        Assert.Same(parseFailure, explained.InnerException);
-        Assert.Contains("is not valid JSON", explained.Message, StringComparison.Ordinal);
+        Assert.Null(ImportDataFile.ExplainCompressionMismatch(missing, ImportDataFile.None));
     }
 }
