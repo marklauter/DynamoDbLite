@@ -3,42 +3,39 @@ using ZstdSharp;
 
 namespace DynamoDbLite;
 
-// Reads an import data file as the caller's InputCompressionType declares it: GZIP, ZSTD, or
-// NONE (plain JSON lines). A file that does not decompress as declared fails with a message
-// naming the file and the declared compression, rather than surfacing as a JSON parse error.
+// Opens an import data file as the caller's InputCompressionType declares it: GZIP, ZSTD, or
+// NONE (plain JSON lines).
 internal static class ImportDataFile
 {
     internal const string None = "NONE";
     internal const string Gzip = "GZIP";
     internal const string Zstd = "ZSTD";
 
-    internal static bool IsSupported(string compression) =>
-        compression is None or Gzip or Zstd;
+    // Ordered as real DynamoDB lists the enum in its validation message.
+    internal static readonly string[] Supported = [Zstd, None, Gzip];
 
-    internal static Stream Open(string filePath, string compression)
+    private const int ReaderBufferSize = 64 * 1024;
+
+    internal static StreamReader OpenReader(string filePath, string compression)
     {
+        // The decompressors read in large chunks of their own, so the file stream is unbuffered
+        // for them and buffered only when it is read directly.
         var file = new FileStream(
-            filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096, useAsync: true);
-        return compression switch
+            filePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: compression == None ? 4096 : 0,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        Stream stream = compression switch
         {
             Gzip => new GZipStream(file, CompressionMode.Decompress),
             Zstd => new DecompressionStream(file),
             _ => file,
         };
+        return new StreamReader(stream, bufferSize: ReaderBufferSize);
     }
 
-    internal static async Task<string?> ReadLineAsync(
-        StreamReader reader, string filePath, string compression)
-    {
-        try
-        {
-            return await reader.ReadLineAsync();
-        }
-        catch (Exception ex) when (ex is InvalidDataException or ZstdException)
-        {
-            throw new InvalidDataException(
-                $"Data file '{Path.GetFileName(filePath)}' could not be decompressed as {compression}: {ex.Message}",
-                ex);
-        }
-    }
+    internal static bool IsDecompressionFailure(Exception ex) =>
+        ex is InvalidDataException or ZstdException;
+
+    internal static InvalidDataException DecompressionFailed(string filePath, string compression, Exception inner) =>
+        new($"Data file '{Path.GetFileName(filePath)}' could not be decompressed as {compression}: {inner.Message}", inner);
 }

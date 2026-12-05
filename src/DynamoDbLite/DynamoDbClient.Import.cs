@@ -113,28 +113,37 @@ public sealed partial class DynamoDbClient
 
             foreach (var filePath in dataFiles)
             {
-                using var reader = new StreamReader(ImportDataFile.Open(filePath, compression));
-                while (await ImportDataFile.ReadLineAsync(reader, filePath, compression) is { } line)
+                using var reader = ImportDataFile.OpenReader(filePath, compression);
+                try
                 {
-                    if (string.IsNullOrWhiteSpace(line))
-                        continue;
-
-                    processedCount++;
-                    processedBytes += line.Length;
-
-                    // Each line is {"Item":{...dynamodb json...}}
-                    using var doc = JsonDocument.Parse(line);
-                    var itemElement = doc.RootElement.GetProperty("Item");
-                    var itemJson = itemElement.GetRawText();
-                    var item = AttributeValueSerializer.Deserialize(itemJson);
-
-                    _ = await PutItemAsync(new PutItemRequest
+                    while (await reader.ReadLineAsync() is { } line)
                     {
-                        TableName = tableName,
-                        Item = item
-                    });
+                        if (string.IsNullOrWhiteSpace(line))
+                            continue;
 
-                    importedCount++;
+                        processedCount++;
+                        processedBytes += line.Length;
+
+                        // Each line is {"Item":{...dynamodb json...}}
+                        using var doc = JsonDocument.Parse(line);
+                        var itemElement = doc.RootElement.GetProperty("Item");
+                        var itemJson = itemElement.GetRawText();
+                        var item = AttributeValueSerializer.Deserialize(itemJson);
+
+                        _ = await PutItemAsync(new PutItemRequest
+                        {
+                            TableName = tableName,
+                            Item = item
+                        });
+
+                        importedCount++;
+                    }
+                }
+                // A file that does not decompress as declared names the file and the compression,
+                // rather than surfacing as a JSON parse error or a bare codec message.
+                catch (Exception ex) when (compression != ImportDataFile.None && ImportDataFile.IsDecompressionFailure(ex))
+                {
+                    throw ImportDataFile.DecompressionFailed(filePath, compression, ex);
                 }
             }
 
@@ -164,10 +173,10 @@ public sealed partial class DynamoDbClient
     private static string ValidateInputCompressionType(InputCompressionType? compressionType)
     {
         var compression = compressionType?.Value ?? ImportDataFile.None;
-        return ImportDataFile.IsSupported(compression)
+        return ImportDataFile.Supported.Contains(compression)
             ? compression
             : throw new AmazonDynamoDBException(
-                $"1 validation error detected: Value '{compression}' at 'inputCompressionType' failed to satisfy constraint: Member must satisfy enum value set: [ZSTD, NONE, GZIP]")
+                $"1 validation error detected: Value '{compression}' at 'inputCompressionType' failed to satisfy constraint: Member must satisfy enum value set: [{string.Join(", ", ImportDataFile.Supported)}]")
             {
                 ErrorCode = "ValidationException",
             };

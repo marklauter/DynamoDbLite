@@ -431,13 +431,41 @@ public abstract class ImportTestsBase
 
     // Writes an export layout the importer will find: <root>/AWSDynamoDB/<id>/data/data.json,
     // one JSON object per line.
-    private static async Task<string> WriteExportLayoutAsync(string root, params string[] lines)
+    private static Task<string> WriteExportLayoutAsync(string root, params string[] lines) =>
+        WriteDataFileAsync(root, "data.json", PlainJsonLines(lines));
+
+    // Writes one data file with raw bytes under <root>/AWSDynamoDB/<id>/data/<fileName>.
+    private static async Task<string> WriteDataFileAsync(string root, string fileName, byte[] content)
     {
         var dataDir = Path.Combine(root, "AWSDynamoDB", Guid.NewGuid().ToString("N"), "data");
         _ = Directory.CreateDirectory(dataDir);
-        await File.WriteAllLinesAsync(
-            Path.Combine(dataDir, "data.json"), lines, TestContext.Current.CancellationToken);
+        await File.WriteAllBytesAsync(
+            Path.Combine(dataDir, fileName), content, TestContext.Current.CancellationToken);
         return root;
+    }
+
+    private static byte[] PlainJsonLines(params string[] lines) =>
+        Encoding.UTF8.GetBytes(string.Join('\n', lines) + "\n");
+
+    private async Task<ImportTableDescription> ImportAndDescribeAsync(ImportTableRequest request)
+    {
+        var response = await client.ImportTableAsync(request, TestContext.Current.CancellationToken);
+        var described = await client.DescribeImportAsync(new DescribeImportRequest
+        {
+            ImportArn = response.ImportTableDescription.ImportArn
+        }, TestContext.Current.CancellationToken);
+        return described.ImportTableDescription;
+    }
+
+    private async Task AssertImportedTwoItemsAsync(ImportTableDescription description, string tableName)
+    {
+        Assert.Equal(ImportStatus.COMPLETED, description.ImportStatus);
+        Assert.Equal(2, description.ImportedItemCount);
+        Assert.Null(description.FailureCode);
+
+        var scan = await client.ScanAsync(
+            new ScanRequest { TableName = tableName }, TestContext.Current.CancellationToken);
+        Assert.Equal(2, scan.Count);
     }
 
     private static ImportTableRequest ImportFrom(string source, string tableName) =>
@@ -462,17 +490,11 @@ public abstract class ImportTestsBase
             """{"Item":{"PK":{"S":"pk1"}}}""",
             "{ this is not json");
 
-        var response = await client.ImportTableAsync(
-            ImportFrom(source, "MalformedImportTable"), TestContext.Current.CancellationToken);
+        var described = await ImportAndDescribeAsync(ImportFrom(source, "MalformedImportTable"));
 
-        var described = await client.DescribeImportAsync(new DescribeImportRequest
-        {
-            ImportArn = response.ImportTableDescription.ImportArn
-        }, TestContext.Current.CancellationToken);
-
-        Assert.Equal(ImportStatus.FAILED, described.ImportTableDescription.ImportStatus);
-        Assert.Equal("INTERNAL_ERROR", described.ImportTableDescription.FailureCode);
-        Assert.NotEmpty(described.ImportTableDescription.FailureMessage);
+        Assert.Equal(ImportStatus.FAILED, described.ImportStatus);
+        Assert.Equal("INTERNAL_ERROR", described.FailureCode);
+        Assert.NotEmpty(described.FailureMessage);
     }
 
     [Fact]
@@ -485,30 +507,13 @@ public abstract class ImportTestsBase
             "   ",
             """{"Item":{"PK":{"S":"pk2"}}}""");
 
-        var response = await client.ImportTableAsync(
-            ImportFrom(source, "BlankLineImportTable"), TestContext.Current.CancellationToken);
-
-        var described = await client.DescribeImportAsync(new DescribeImportRequest
-        {
-            ImportArn = response.ImportTableDescription.ImportArn
-        }, TestContext.Current.CancellationToken);
-
-        Assert.Equal(ImportStatus.COMPLETED, described.ImportTableDescription.ImportStatus);
-        Assert.Equal(2, described.ImportTableDescription.ImportedItemCount);
-
-        var scan = await client.ScanAsync(
-            new ScanRequest { TableName = "BlankLineImportTable" }, TestContext.Current.CancellationToken);
-        Assert.Equal(2, scan.Count);
+        await AssertImportedTwoItemsAsync(
+            await ImportAndDescribeAsync(ImportFrom(source, "BlankLineImportTable")), "BlankLineImportTable");
     }
 
-    private static readonly string[] CompressionTestLines =
-    [
+    private static readonly byte[] TwoItemJsonLines = PlainJsonLines(
         """{"Item":{"PK":{"S":"pk1"}}}""",
-        """{"Item":{"PK":{"S":"pk2"}}}""",
-    ];
-
-    private static byte[] PlainJsonLines(params string[] lines) =>
-        Encoding.UTF8.GetBytes(string.Join('\n', lines) + "\n");
+        """{"Item":{"PK":{"S":"pk2"}}}""");
 
     private static byte[] Gzip(byte[] data)
     {
@@ -524,79 +529,30 @@ public abstract class ImportTestsBase
         return compressor.Wrap(data).ToArray();
     }
 
-    // Writes one data file with raw bytes under <root>/AWSDynamoDB/<id>/data/<fileName>.
-    private static async Task<string> WriteDataFileAsync(string root, string fileName, byte[] content)
+    // An empty value leaves InputCompressionType unset, which imports as plain JSON lines and reports NONE.
+    [Theory]
+    [InlineData("GZIP", "00000000.json.gz")]
+    [InlineData("ZSTD", "00000000.json.zst")]
+    [InlineData("NONE", "00000000.json")]
+    [InlineData("", "00000000.json")]
+    public async Task Import_Applies_Declared_Compression(string compression, string fileName)
     {
-        var dataDir = Path.Combine(root, "AWSDynamoDB", Guid.NewGuid().ToString("N"), "data");
-        _ = Directory.CreateDirectory(dataDir);
-        await File.WriteAllBytesAsync(
-            Path.Combine(dataDir, fileName), content, TestContext.Current.CancellationToken);
-        return root;
-    }
-
-    private async Task<ImportTableDescription> ImportAndDescribeAsync(ImportTableRequest request)
-    {
-        var response = await client.ImportTableAsync(request, TestContext.Current.CancellationToken);
-        var described = await client.DescribeImportAsync(new DescribeImportRequest
+        var content = compression switch
         {
-            ImportArn = response.ImportTableDescription.ImportArn
-        }, TestContext.Current.CancellationToken);
-        return described.ImportTableDescription;
-    }
+            "GZIP" => Gzip(TwoItemJsonLines),
+            "ZSTD" => Zstd(TwoItemJsonLines),
+            _ => TwoItemJsonLines,
+        };
+        var tableName = $"Compression{compression}ImportTable";
+        var source = await WriteDataFileAsync(Path.Combine(tempDir, tableName), fileName, content);
+        var request = ImportFrom(source, tableName);
+        if (compression.Length > 0)
+            request.InputCompressionType = new InputCompressionType(compression);
 
-    private async Task AssertImportedAsync(ImportTableDescription description, string tableName, string compression)
-    {
-        Assert.Equal(ImportStatus.COMPLETED, description.ImportStatus);
-        Assert.Equal(compression, description.InputCompressionType);
-        Assert.Equal(2, description.ImportedItemCount);
-        Assert.Null(description.FailureCode);
+        var description = await ImportAndDescribeAsync(request);
 
-        var scan = await client.ScanAsync(
-            new ScanRequest { TableName = tableName }, TestContext.Current.CancellationToken);
-        Assert.Equal(2, scan.Count);
-    }
-
-    [Fact]
-    public async Task Import_Gzip_Decompresses_Data_File()
-    {
-        var source = await WriteDataFileAsync(
-            Path.Combine(tempDir, "gzip"), "00000000.json.gz", Gzip(PlainJsonLines(CompressionTestLines)));
-        var request = ImportFrom(source, "GzipImportTable");
-        request.InputCompressionType = InputCompressionType.GZIP;
-
-        await AssertImportedAsync(await ImportAndDescribeAsync(request), "GzipImportTable", "GZIP");
-    }
-
-    [Fact]
-    public async Task Import_Zstd_Decompresses_Data_File()
-    {
-        var source = await WriteDataFileAsync(
-            Path.Combine(tempDir, "zstd"), "00000000.json.zst", Zstd(PlainJsonLines(CompressionTestLines)));
-        var request = ImportFrom(source, "ZstdImportTable");
-        request.InputCompressionType = InputCompressionType.ZSTD;
-
-        await AssertImportedAsync(await ImportAndDescribeAsync(request), "ZstdImportTable", "ZSTD");
-    }
-
-    [Fact]
-    public async Task Import_None_Reads_Plain_Json_Lines()
-    {
-        var source = await WriteDataFileAsync(
-            Path.Combine(tempDir, "none"), "00000000.json", PlainJsonLines(CompressionTestLines));
-        var request = ImportFrom(source, "NoneImportTable");
-        request.InputCompressionType = InputCompressionType.NONE;
-
-        await AssertImportedAsync(await ImportAndDescribeAsync(request), "NoneImportTable", "NONE");
-    }
-
-    [Fact]
-    public async Task Import_Unset_Compression_Reads_Plain_Json_Lines_And_Reports_None()
-    {
-        var source = await WriteDataFileAsync(
-            Path.Combine(tempDir, "unset"), "00000000.json", PlainJsonLines(CompressionTestLines));
-
-        await AssertImportedAsync(
-            await ImportAndDescribeAsync(ImportFrom(source, "UnsetImportTable")), "UnsetImportTable", "NONE");
+        Assert.Equal(compression.Length > 0 ? compression : "NONE", description.InputCompressionType);
+        await AssertImportedTwoItemsAsync(description, tableName);
     }
 
     [Theory]
@@ -605,7 +561,7 @@ public abstract class ImportTestsBase
     public async Task Import_Plain_File_Declared_Compressed_Fails_Naming_Decompression(string compression)
     {
         var source = await WriteDataFileAsync(
-            Path.Combine(tempDir, $"mismatch-{compression}"), "00000000.json", PlainJsonLines(CompressionTestLines));
+            Path.Combine(tempDir, $"mismatch-{compression}"), "00000000.json", TwoItemJsonLines);
         var request = ImportFrom(source, $"Mismatch{compression}ImportTable");
         request.InputCompressionType = new InputCompressionType(compression);
 
@@ -623,7 +579,7 @@ public abstract class ImportTestsBase
     public async Task Import_Unknown_Compression_Type_Throws_ValidationException()
     {
         var source = await WriteDataFileAsync(
-            Path.Combine(tempDir, "unknown"), "00000000.json", PlainJsonLines(CompressionTestLines));
+            Path.Combine(tempDir, "unknown"), "00000000.json", TwoItemJsonLines);
         var request = ImportFrom(source, "UnknownCompressionImportTable");
         request.InputCompressionType = new InputCompressionType("BZIP2");
 
