@@ -1,9 +1,9 @@
-[![.NET Tests](https://github.com/marklauter/DynamoDbLite/actions/workflows/dotnet.tests.yml/badge.svg)](https://github.com/marklauter/DynamoDbLite/actions/workflows/dotnet.tests.yml)
-[![.NET Publish](https://github.com/marklauter/DynamoDbLite/actions/workflows/dotnet.publish.yml/badge.svg?event=release)](https://github.com/marklauter/DynamoDbLite/actions/workflows/dotnet.publish.yml)
+[![.NET Tests](https://github.com/msl-armory/DynamoDbLite/actions/workflows/dotnet.tests.yml/badge.svg)](https://github.com/msl-armory/DynamoDbLite/actions/workflows/dotnet.tests.yml)
+[![.NET Publish](https://github.com/msl-armory/DynamoDbLite/actions/workflows/dotnet.publish.yml/badge.svg?event=release)](https://github.com/msl-armory/DynamoDbLite/actions/workflows/dotnet.publish.yml)
 [![NuGet](https://img.shields.io/nuget/v/MSL.DynamoDbLite?logo=nuget)](https://www.nuget.org/packages/MSL.DynamoDbLite/)
 [![.NET](https://img.shields.io/badge/.NET-10.0-blue)](https://dotnet.microsoft.com/en-us/download/dotnet/10.0/)
 
-![MSL Armory](https://raw.githubusercontent.com/marklauter/DynamoDbLite/main/images/msl.armory.small.png "MSL Armory")
+![MSL Armory](https://raw.githubusercontent.com/msl-armory/DynamoDbLite/main/images/msl.armory.small.png "MSL Armory")
 
 # DynamoDbLite
 
@@ -43,7 +43,7 @@ builder.Services.AddDynamoDbLite(o =>
     o.WithConnectionString("Data Source=myapp.db"));
 ```
 
-A connection string is required; there is no default. See [Getting started](https://github.com/marklauter/DynamoDbLite/wiki/Getting-Started).
+A connection string is required; there is no default. See [Getting started](https://github.com/msl-armory/DynamoDbLite/wiki/Getting-Started).
 
 ## Features
 
@@ -60,10 +60,10 @@ A connection string is required; there is no default. See [Getting started](http
 - **Two storage modes**: in-memory for fast tests; file-based with optional WAL for persistence
 - **AWS SDK v4** (`AWSSDK.DynamoDBv2`)
 
-For the operation-by-operation support matrix and limitations, see the [API Parity](https://github.com/marklauter/DynamoDbLite/wiki/API-Parity) wiki page.
+For the operation-by-operation support matrix and limitations, see the [API Parity](https://github.com/msl-armory/DynamoDbLite/wiki/API-Parity) wiki page.
 
 ## Documentation
 
-- [Wiki](https://github.com/marklauter/DynamoDbLite/wiki) — usage guide, API reference, and behavior notes
+- [Wiki](https://github.com/msl-armory/DynamoDbLite/wiki) — usage guide, API reference, and behavior notes
 - [Decisions](docs/decisions/) — design rationale and phase status
-- [API Parity](https://github.com/marklauter/DynamoDbLite/wiki/API-Parity) — what's supported, what's stubbed, what's out of scope
+- [API Parity](https://github.com/msl-armory/DynamoDbLite/wiki/API-Parity) — what's supported, what's stubbed, what's out of scope

@@ -25,7 +25,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
       id-token: write # NuGet trusted publishing (OIDC)
     steps:
     - uses: actions/checkout@v7
@@ -53,10 +52,6 @@ jobs:
         name: nuget-packages
         path: src/DynamoDbLite/nuget/*
         retention-days: 30
-
-    - name: Publish to nuget.pkg.github.com
-      working-directory: src/DynamoDbLite
-      run: dotnet nuget push nuget/*.nupkg --skip-duplicate -k ${{ secrets.GITHUB_TOKEN }} -s https://nuget.pkg.github.com/marklauter/index.json
 
     - name: NuGet login (trusted publishing)
       id: login
