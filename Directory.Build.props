@@ -46,4 +46,7 @@
 		<NoWarn>$(NoWarn);CA1707;CA1051;IDISP026;IDE1006;CA1515</NoWarn>
 	</PropertyGroup>
 
+	<PropertyGroup>
+		<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+	</PropertyGroup>
 </Project>
